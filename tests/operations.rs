@@ -105,3 +105,40 @@ fn recycle_disposable_windows_installer() {
     assert!(!file.exists());
     assert_eq!(fs::read(keep).unwrap(), b"keep");
 }
+
+#[test]
+fn terminal_compares_installs_and_reports_editions_without_modifying_games() {
+    let root = tempdir().unwrap();
+    let mut files = vec![];
+    let drives = [root.path().join("A"), root.path().join("B")];
+    for (drive, game) in [
+        (0, "Aurora"),
+        (1, "Aurora"),
+        (1, "Aurora Demo"),
+        (1, "Aurora Remastered"),
+        (0, "Aurora 2"),
+    ] {
+        let path = drives[drive].join(game);
+        fs::create_dir_all(&path).unwrap();
+        let file = path.join("run.exe");
+        fs::write(&file, b"sample").unwrap();
+        files.push(file);
+    }
+    for (flag, expected) in [("--duplicates", 4), ("--games", 5)] {
+        let output = Command::new(env!("CARGO_BIN_EXE_steam-scan"))
+            .arg(flag)
+            .args(&drives)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(text.lines().count(), expected);
+        assert!(text.contains("Related editions"));
+        assert!(text.contains("Aurora Demo") && text.contains("Aurora Remastered"));
+        assert_eq!(text.contains("Aurora 2"), flag == "--games");
+        assert!(text.lines().all(|row| row.split('\t').count() == 6));
+    }
+    for path in files {
+        assert_eq!(fs::read(path).unwrap(), b"sample");
+    }
+}

@@ -1,7 +1,6 @@
 use super::Libraries;
 use crate::scan::checked_metadata;
 use prost::Message;
-use serde_json::Value;
 use std::{fs, path::Path};
 
 // Only decode the installation path in the Battle.net Agent product database.
@@ -13,6 +12,8 @@ struct Database {
 }
 #[derive(Message)]
 struct Product {
+    #[prost(string, tag = "2")]
+    code: String,
     #[prost(message, optional, tag = "3")]
     settings: Option<Settings>,
 }
@@ -23,24 +24,13 @@ struct Settings {
 }
 
 impl Libraries {
-    fn json(&mut self, path: &Path) -> Option<Value> {
-        let data = self.read(path)?;
-        match serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data)) {
-            Ok(value) => Some(value),
-            Err(e) => {
-                self.warn(path, e);
-                None
-            }
-        }
-    }
-
     pub(super) fn nexon(&mut self, app_data: &Path) {
         if let Some(data) = self.json(&app_data.join("NexonLauncher/apps-settings.db"))
             && let Some(apps) = data["installedApps"].as_object()
         {
-            for game in apps.values() {
+            for (id, game) in apps {
                 if let Some(path) = game["installPath"].as_str() {
-                    self.add("Nexon", path.into());
+                    self.add_game("Nexon", path.into(), game["name"].as_str(), Some(id));
                 }
             }
         }
@@ -53,8 +43,15 @@ impl Libraries {
         };
         match Database::decode(bytes.as_slice()) {
             Ok(db) => {
-                for settings in db.products.into_iter().filter_map(|p| p.settings) {
-                    self.add("Battle.net", settings.install_path.into());
+                for product in db.products {
+                    if let Some(settings) = product.settings {
+                        self.add_game(
+                            "Battle.net",
+                            settings.install_path.into(),
+                            None,
+                            Some(&product.code),
+                        );
+                    }
                 }
             }
             Err(e) => self.warn(&path, e),
@@ -86,7 +83,12 @@ impl Libraries {
                 && data["bIsIncompleteInstall"] != true
                 && let Some(folder) = data["InstallLocation"].as_str()
             {
-                self.add("Epic Games", folder.into());
+                self.add_game(
+                    "Epic Games",
+                    folder.into(),
+                    data["DisplayName"].as_str(),
+                    data["AppName"].as_str(),
+                );
             }
         }
     }
@@ -136,6 +138,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let db = Database {
             products: vec![Product {
+                code: "test".into(),
                 settings: Some(Settings {
                     install_path: root.path().display().to_string(),
                 }),

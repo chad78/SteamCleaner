@@ -6,7 +6,7 @@ use std::{
     thread::{self, JoinHandle},
     time::Duration,
 };
-use steam_cleaner::{Installer, Report, size};
+use steam_cleaner::{DuplicateReport, Installer, Report, size};
 
 const BG: Color32 = Color32::from_rgb(15, 23, 36);
 const SURFACE: Color32 = Color32::from_rgb(25, 37, 54);
@@ -58,9 +58,17 @@ fn configure(ctx: &egui::Context) {
 enum Tab {
     #[default]
     Files,
+    Duplicates,
     Folders,
     Issues,
 }
+
+enum Scan {
+    Installers(Report, String),
+    Duplicates(DuplicateReport),
+}
+
+mod game_view;
 
 #[derive(Default)]
 struct App {
@@ -71,7 +79,9 @@ struct App {
     tab: Tab,
     review: Vec<Installer>,
     status: String,
-    worker: Option<JoinHandle<(Report, String)>>,
+    worker: Option<JoinHandle<Scan>>,
+    games: Option<DuplicateReport>,
+    game_view: game_view::View,
 }
 
 impl App {
@@ -79,6 +89,7 @@ impl App {
         if self.worker.is_some() {
             return;
         }
+        self.games = None;
         let paths = self.manual.clone();
         self.status = if files.is_empty() {
             "Scanning game folders…"
@@ -104,21 +115,49 @@ impl App {
                 )
             };
             report.warnings.extend(failures);
-            (report, status)
+            Scan::Installers(report, status)
+        }));
+    }
+
+    fn compare_games(&mut self) {
+        if self.worker.is_some() {
+            return;
+        }
+        let paths = self.manual.clone();
+        self.status = "Comparing game installations…".into();
+        self.worker = Some(thread::spawn(move || {
+            Scan::Duplicates(steam_cleaner::find_duplicates(&paths, true))
         }));
     }
 
     fn poll(&mut self) {
-        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
-            (self.report, self.status) = self.worker.take().unwrap().join().unwrap_or_else(|_| {
-                (
-                    Report::default(),
-                    "Operation interrupted. Scan again.".into(),
-                )
-            });
-            self.selected = vec![false; self.report.files.len()];
-            self.filter.clear();
-            self.tab = Tab::Files;
+        if !self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            return;
+        }
+        match self.worker.take().unwrap().join() {
+            Ok(Scan::Installers(report, status)) => {
+                self.report = report;
+                self.status = status;
+                self.selected = vec![false; self.report.files.len()];
+                self.filter.clear();
+                if self.tab == Tab::Duplicates {
+                    self.compare_games();
+                } else {
+                    self.tab = Tab::Files;
+                }
+            }
+            Ok(Scan::Duplicates(report)) => {
+                self.games = Some(report);
+                self.status = "Scan complete".into();
+                self.game_view = game_view::View::default();
+            }
+            Err(_) => {
+                self.status = "Operation interrupted. Scan again.".into();
+                self.report = Report::default();
+                self.games = None;
+                self.selected.clear();
+                self.tab = Tab::Files;
+            }
         }
     }
 
@@ -141,25 +180,52 @@ impl App {
                 ui.colored_label(MUTED, &self.status);
             });
         });
-        ui.add_space(10.);
-        let total = self
-            .report
-            .files
-            .iter()
-            .map(Installer::bytes)
-            .fold(0, u64::saturating_add);
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(size(total)).size(32.).strong().color(MINT));
-            ui.colored_label(MUTED, "in prerequisite installers");
-        });
-        ui.label("Keep installers for games you haven't started yet. A repair or update may download them again.");
-        ui.add_space(10.);
+        if self.tab == Tab::Duplicates {
+            if let Some(report) = &self.games {
+                let count = report.groups.len();
+                let examined = report.examined;
+                ui.horizontal_wrapped(|ui| {
+                    let label = if count == 1 { "group" } else { "groups" };
+                    ui.label(
+                        RichText::new(format!("{count} {label}"))
+                            .color(MINT)
+                            .size(20.)
+                            .strong(),
+                    );
+                    ui.colored_label(MUTED, format!("·  {examined} installations checked"));
+                    if ui.available_width() > 370. {
+                        ui.label("Use All games to compare sequels and other titles.");
+                    }
+                });
+            }
+        } else {
+            ui.add_space(10.);
+            let total = self
+                .report
+                .files
+                .iter()
+                .map(Installer::bytes)
+                .fold(0, u64::saturating_add);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(size(total)).size(32.).strong().color(MINT));
+                ui.colored_label(MUTED, "in prerequisite installers");
+            });
+            ui.label("Keep installers for games you haven't started yet. A repair or update may download them again.");
+            ui.add_space(10.);
+        }
         ui.horizontal(|ui| {
             ui.selectable_value(
                 &mut self.tab,
                 Tab::Files,
                 format!("Installers  {}", self.report.files.len()),
             );
+            if ui
+                .selectable_value(&mut self.tab, Tab::Duplicates, "Duplicate games")
+                .clicked()
+                && self.games.is_none()
+            {
+                self.compare_games();
+            }
             ui.selectable_value(
                 &mut self.tab,
                 Tab::Folders,
@@ -263,6 +329,15 @@ impl App {
     }
 
     fn footer(&mut self, ui: &mut Ui) {
+        if self.tab == Tab::Duplicates {
+            ui.horizontal(|ui| {
+                ui.colored_label(MINT, "Read only");
+                ui.label(
+                    "Connect all drives and rescan. Use the launcher to uninstall any unwanted copies.",
+                );
+            });
+            return;
+        }
         let selection = self
             .report
             .files
@@ -338,8 +413,9 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(80));
             return;
         }
+        let padding = if self.tab == Tab::Duplicates { 10 } else { 16 };
         egui::Panel::bottom("selection")
-            .frame(Frame::NONE.fill(SURFACE).inner_margin(16))
+            .frame(Frame::NONE.fill(SURFACE).inner_margin(padding))
             .show(ui, |ui| self.footer(ui));
         egui::CentralPanel::default()
             .frame(Frame::NONE.fill(BG).inner_margin(22))
@@ -347,6 +423,11 @@ impl App {
                 self.header(ui);
                 match self.tab {
                     Tab::Files => self.files(ui),
+                    Tab::Duplicates => {
+                        if let Some(games) = &self.games {
+                            self.game_view.show(ui, games);
+                        }
+                    }
                     Tab::Folders => self.folders(ui),
                     Tab::Issues => {
                         ScrollArea::vertical().id_salt("issues").show(ui, |ui| {
@@ -461,6 +542,39 @@ mod tests {
                 ],
             );
         }
+    }
+
+    #[test]
+    fn games_tab_has_no_cleanup_action_and_all_games_includes_sequels() {
+        let temp = tempfile::tempdir().unwrap();
+        for game in ["Orbit", "Orbit Demo", "Orbit II"] {
+            let dir = temp.path().join(game);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("game.exe"), b"game").unwrap();
+        }
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let mut app = App {
+            games: Some(steam_cleaner::find_duplicates(&[temp.path().into()], false)),
+            ..Default::default()
+        };
+        frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, "Duplicate games");
+        click(&ctx, &mut app, "Related editions");
+        let labels = frame(&ctx, &mut app, vec![]);
+        assert!(labels.iter().any(|(text, _)| text == "Orbit Demo"));
+        assert!(
+            !labels
+                .iter()
+                .any(|(text, _)| text == "Orbit II" || text == "Review selection")
+        );
+        click(&ctx, &mut app, "All games");
+        let labels = frame(&ctx, &mut app, vec![]);
+        assert!(
+            labels.iter().any(|(text, _)| text == "Orbit II"),
+            "{labels:?}"
+        );
+        assert!(app.review.is_empty() && app.worker.is_none());
     }
 
     #[test]

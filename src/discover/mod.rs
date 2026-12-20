@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     env, fs,
     io::{self, Read},
     path::{Path, PathBuf},
@@ -7,6 +7,7 @@ use std::{
 
 use crate::scan::{checked_metadata, path_key};
 
+pub mod games;
 #[cfg(any(windows, test))]
 mod manifests;
 #[cfg(windows)]
@@ -17,6 +18,7 @@ pub struct Libraries {
     pub roots: Vec<(&'static str, PathBuf)>,
     pub warnings: Vec<String>,
     seen: HashSet<PathBuf>,
+    games: HashMap<PathBuf, games::Label>,
 }
 
 impl Libraries {
@@ -53,6 +55,10 @@ impl Libraries {
                 Ok(meta) if meta.is_dir() && path.parent().is_some() => {
                     if checked_metadata(&path.join("steamapps")).is_ok_and(|m| m.is_dir()) {
                         libraries.steam(&path);
+                    } else if path.ends_with("steamapps") {
+                        libraries.steam(path.parent().unwrap());
+                    } else if path.ends_with("steamapps/common") {
+                        libraries.add("Steam", path);
                     } else {
                         libraries.add("Custom", path);
                     }
@@ -65,6 +71,21 @@ impl Libraries {
             }
         }
         libraries
+    }
+
+    #[cfg(any(windows, test))]
+    fn add_game(
+        &mut self,
+        source: &'static str,
+        path: PathBuf,
+        name: Option<&str>,
+        id: Option<&str>,
+    ) {
+        let key = path_key(&path);
+        self.add(source, path);
+        self.games
+            .entry(key)
+            .or_insert_with(|| games::Label::new(source, name, id));
     }
 
     fn warn(&mut self, path: &Path, error: impl std::fmt::Display) {
@@ -105,6 +126,17 @@ impl Libraries {
         match result {
             Ok(data) => Some(data),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+            Err(e) => {
+                self.warn(path, e);
+                None
+            }
+        }
+    }
+
+    fn json(&mut self, path: &Path) -> Option<serde_json::Value> {
+        let data = self.read(path)?;
+        match serde_json::from_slice(data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&data)) {
+            Ok(value) => Some(value),
             Err(e) => {
                 self.warn(path, e);
                 None

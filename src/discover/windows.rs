@@ -57,10 +57,13 @@ impl Libraries {
                         } else {
                             (source, value)
                         };
-                        if let Ok(game) = parent.open_subkey_with_flags(child, KEY_READ | view)
+                        if let Ok(game) = parent.open_subkey_with_flags(&child, KEY_READ | view)
                             && let Ok(path) = game.get_value::<String, _>(value)
                         {
-                            self.add(source, path.into());
+                            let title = ["gameName", "DisplayName", "Game Name"]
+                                .iter()
+                                .find_map(|value| game.get_value::<String, _>(value).ok());
+                            self.add_game(source, path.into(), title.as_deref(), Some(&child));
                         }
                     }
                 }
@@ -81,4 +84,29 @@ impl Libraries {
             }
         }
     }
+}
+
+// Only the opt-in game inventory probes attached drives. The installer scan
+// must never acquire extra cleanup targets from a duplicate search.
+pub(super) fn local_drives() -> Vec<PathBuf> {
+    use windows_sys::Win32::{
+        Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives},
+        System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE},
+    };
+    // SAFETY: GetLogicalDrives takes no pointers. GetDriveTypeW reads a
+    // nul-terminated UTF-16 drive root for the duration of the call.
+    let mask = unsafe { GetLogicalDrives() };
+    let mut roots = vec![];
+    for i in 0..26 {
+        if mask & (1 << i) == 0 {
+            continue;
+        }
+        let path = format!("{}:\\", (b'A' + i) as char);
+        let wide: Vec<_> = path.encode_utf16().chain([0]).collect();
+        let kind = unsafe { GetDriveTypeW(wide.as_ptr()) };
+        if matches!(kind, DRIVE_FIXED | DRIVE_REMOVABLE) {
+            roots.push(path.into());
+        }
+    }
+    roots
 }

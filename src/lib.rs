@@ -18,3 +18,5 @@ pub fn size(bytes: u64) -> String {
     }
     format!("{n:.1} EiB")
 }
+
+pub use discover::games::{DuplicateReport, Game, GameGroup, find_duplicates};

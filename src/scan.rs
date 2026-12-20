@@ -328,7 +328,7 @@ fn file_name(path: &Path) -> String {
 
 pub fn path_key(path: &Path) -> PathBuf {
     #[cfg(windows)]
-    return PathBuf::from(path.to_string_lossy().to_lowercase());
+    return PathBuf::from(path.to_string_lossy().replace('/', "\\").to_lowercase());
     #[cfg(not(windows))]
     path.to_owned()
 }

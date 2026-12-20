@@ -1,6 +1,6 @@
 # Steam Cleaner
 
-Steam Cleaner finds copies of prerequisite installers bundled with PC games. Review the files, select the ones you want to remove and send them to the Windows Recycle Bin or Linux trash. The scan runs locally and starts with **nothing selected**.
+Steam Cleaner compares installed games across launchers and drives. It also finds copies of prerequisite installers bundled with PC games. Review the files, select the ones you want to remove and send them to the Windows Recycle Bin or Linux trash. The scan runs locally and starts with **nothing selected**.
 
 This is a Rust beta of [Chad's fork](https://github.com/chad78/SteamCleaner) of [Andrew Sampson's Steam Cleaner](https://github.com/Codeusa/SteamCleaner). It replaces version 2.4's Windows-only .NET app. There are no advertisements, background update requests or administrator prompts.
 
@@ -13,6 +13,22 @@ This is a Rust beta of [Chad's fork](https://github.com/chad78/SteamCleaner) of 
 5. Start your games before emptying the bin. Restore any needed files using the operating system. The displayed sizes are file lengths. Disk space is recovered only after the items leave the trash.
 
 Keep installers for games that have yet to run or need offline repair. A matching name cannot establish whether a file is still needed. Launchers may restore the files on verification or update. Windows may deny changes to protected installations. Steam Cleaner reports failures and has no permanent-delete fallback.
+
+## Compare games and editions
+
+Connect the drives you want to compare and open **Duplicate games**. Choose **Rescan** after connecting or disconnecting a drive. **Search locations** lists the folders checked. On Windows the comparison also checks common library layouts on attached fixed and removable drives, including `SteamLibrary`, `Games\SteamLibrary`, `Epic Games`, `GOG Games` and `EA Games`. These extra locations are only probed for the game comparison. On either platform, use **Add folder** for a custom or unregistered library. On Linux, select a mounted library if Steam doesn't list it.
+
+| View or label | What it means |
+| --- | --- |
+| All matches | Repeated installations and related editions. Filter by **Same launcher** or **Across launchers**. Use **Any launcher** to include unidentified folders. |
+| Same launcher ID | Two or more distinct install directories share a product identifier within one launcher. IDs from different stores are never equated. |
+| Possible match by title or folder name | Titles agree after case, punctuation and spacing are normalized. A folder label is a fallback where metadata is missing. |
+| Related editions | Titles share a base name after recognizing common labels such as Demo, Original, Full Game, HD Remaster and Definitive Edition. Each original title and path stays visible. |
+| All games | Search the complete detected inventory, including unmatched titles and sequels. A numbered sequel has its own comparison key. |
+
+Steam app manifests, launcher records, local GOG game information and Epic installation markers supply IDs or titles where available. A directory registered twice counts once. Matching uses local metadata and title patterns without a game database. Similar names may refer to different games. Unusual subtitles, localized names and renamed folders can prevent matches. The scanner cannot tell which save data or edition you want to keep.
+
+The game comparison is **read-only**. Check the launcher, ID and installation path before choosing whether to uninstall through that launcher. Only files in the separate **Installers** view can be recycled.
 
 ## What gets scanned
 
@@ -42,9 +58,11 @@ Run `steam-scan` without arguments for automatic discovery or pass folders to li
 
 ```powershell
 .\steam-scan.exe "D:\SteamLibrary" "D:\EA Games"
+.\steam-scan.exe --duplicates
+.\steam-scan.exe --games "D:\SteamLibrary" "E:\SteamLibrary" "F:\GOG Games"
 ```
 
-Each output line has tab-separated bytes, launcher, prerequisite and full path. Counts and warnings go to standard error. Exit code 2 means the scan reported issues.
+The default output lists tab-separated bytes, launcher, prerequisite and full path. Use `--duplicates` to list matching games and related editions, or `--games` to include single installations. Game rows contain group title, reason, launcher, ID, original title and path. Counts and warnings go to standard error. Exit code 2 means the scan reported issues.
 
 ## Build and test
 
