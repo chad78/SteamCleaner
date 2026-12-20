@@ -1,0 +1,32 @@
+name: Desktop and scanner
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: rustup update stable --no-self-update
+      - run: rustup component add rustfmt clippy --toolchain stable
+      - run: cargo +stable fmt --check
+      - run: cargo +stable clippy --locked --all-targets -- -D warnings
+      - run: cargo +stable test --locked --all-targets
+      - if: runner.os == 'Windows'
+        run: cargo +stable test --locked --test operations recycle_disposable_windows_installer -- --ignored
+      - run: cargo +stable build --locked --release --bins
+      - uses: actions/upload-artifact@v6
+        with:
+          name: SteamCleaner-${{ runner.os }}-${{ runner.arch }}
+          if-no-files-found: error
+          path: |
+            target/release/steam-cleaner${{ runner.os == 'Windows' && '.exe' || '' }}
+            target/release/steam-scan${{ runner.os == 'Windows' && '.exe' || '' }}
+            LICENSE
+            README.md
