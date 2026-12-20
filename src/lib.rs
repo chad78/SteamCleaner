@@ -1,0 +1,20 @@
+mod discover;
+mod recycle;
+mod scan;
+
+pub use scan::{Installer, Report, run};
+
+pub fn size(bytes: u64) -> String {
+    let mut n = bytes as f64;
+    for unit in ["B", "KiB", "MiB", "GiB", "TiB", "PiB"] {
+        if n < 1024.0 {
+            return if unit == "B" {
+                format!("{bytes} B")
+            } else {
+                format!("{n:.1} {unit}")
+            };
+        }
+        n /= 1024.0;
+    }
+    format!("{n:.1} EiB")
+}

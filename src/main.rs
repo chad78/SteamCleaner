@@ -1,0 +1,496 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+use eframe::egui::{self, Button, Color32, Frame, Label, RichText, ScrollArea, Ui};
+use std::{
+    path::PathBuf,
+    thread::{self, JoinHandle},
+    time::Duration,
+};
+use steam_cleaner::{Installer, Report, size};
+
+const BG: Color32 = Color32::from_rgb(15, 23, 36);
+const SURFACE: Color32 = Color32::from_rgb(25, 37, 54);
+const MINT: Color32 = Color32::from_rgb(100, 226, 196);
+const TEXT: Color32 = Color32::from_rgb(234, 241, 250);
+const MUTED: Color32 = Color32::from_rgb(166, 187, 210);
+const AMBER: Color32 = Color32::from_rgb(255, 197, 116);
+
+fn main() -> eframe::Result {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([980.0, 660.0])
+            .with_min_inner_size([740.0, 490.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Steam Cleaner",
+        options,
+        Box::new(|cc| {
+            configure(&cc.egui_ctx);
+            let mut app = App::default();
+            app.start(vec![]);
+            Ok(Box::new(app))
+        }),
+    )
+}
+
+fn configure(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.global_style_mut(|style| {
+        style.visuals.panel_fill = BG;
+        style.visuals.window_fill = SURFACE;
+        style.visuals.override_text_color = Some(TEXT);
+        style.visuals.selection.bg_fill = Color32::from_rgb(23, 109, 110);
+        style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(44, 62, 84);
+        style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(44, 62, 84);
+        style.spacing.button_padding = egui::vec2(12., 8.);
+        style.spacing.item_spacing = egui::vec2(10., 8.);
+        style.spacing.interact_size.y = 30.;
+        style.spacing.icon_width = 18.;
+        style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1., MUTED);
+        for font in style.text_styles.values_mut() {
+            font.size += 1.;
+        }
+    });
+}
+
+#[derive(Default, PartialEq)]
+enum Tab {
+    #[default]
+    Files,
+    Folders,
+    Issues,
+}
+
+#[derive(Default)]
+struct App {
+    manual: Vec<PathBuf>,
+    report: Report,
+    selected: Vec<bool>,
+    filter: String,
+    tab: Tab,
+    review: Vec<Installer>,
+    status: String,
+    worker: Option<JoinHandle<(Report, String)>>,
+}
+
+impl App {
+    fn start(&mut self, files: Vec<Installer>) {
+        if self.worker.is_some() {
+            return;
+        }
+        let paths = self.manual.clone();
+        self.status = if files.is_empty() {
+            "Scanning game folders…"
+        } else {
+            "Recycling and rescanning…"
+        }
+        .into();
+        self.worker = Some(thread::spawn(move || {
+            let mut failures = vec![];
+            for file in &files {
+                if let Err(e) = file.recycle() {
+                    failures.push(format!("{} — {e}", file.path().display()));
+                }
+            }
+            let mut report = steam_cleaner::run(&paths, true);
+            let status = if files.is_empty() {
+                "Scan complete".to_owned()
+            } else {
+                format!(
+                    "{} recycled · {} failed",
+                    files.len() - failures.len(),
+                    failures.len()
+                )
+            };
+            report.warnings.extend(failures);
+            (report, status)
+        }));
+    }
+
+    fn poll(&mut self) {
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            (self.report, self.status) = self.worker.take().unwrap().join().unwrap_or_else(|_| {
+                (
+                    Report::default(),
+                    "Operation interrupted. Scan again.".into(),
+                )
+            });
+            self.selected = vec![false; self.report.files.len()];
+            self.filter.clear();
+            self.tab = Tab::Files;
+        }
+    }
+
+    fn header(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Steam Cleaner").size(25.).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Rescan").clicked() {
+                    self.start(vec![]);
+                }
+                if ui.button("+ Add folder").clicked()
+                    && let Some(folder) = rfd::FileDialog::new()
+                        .set_title("Select a game or library")
+                        .pick_folder()
+                    && !self.manual.contains(&folder)
+                {
+                    self.manual.push(folder);
+                    self.start(vec![]);
+                }
+                ui.colored_label(MUTED, &self.status);
+            });
+        });
+        ui.add_space(10.);
+        let total = self
+            .report
+            .files
+            .iter()
+            .map(Installer::bytes)
+            .fold(0, u64::saturating_add);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(size(total)).size(32.).strong().color(MINT));
+            ui.colored_label(MUTED, "in prerequisite installers");
+        });
+        ui.label("Keep installers for games you haven't started yet. A repair or update may download them again.");
+        ui.add_space(10.);
+        ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut self.tab,
+                Tab::Files,
+                format!("Installers  {}", self.report.files.len()),
+            );
+            ui.selectable_value(
+                &mut self.tab,
+                Tab::Folders,
+                format!("Folders  {}", self.report.roots.len()),
+            );
+            let count = self.report.warnings.len();
+            if count > 0 {
+                ui.selectable_value(
+                    &mut self.tab,
+                    Tab::Issues,
+                    RichText::new(format!("Issues  {count}")).color(AMBER),
+                );
+            }
+        });
+        ui.separator();
+    }
+
+    fn files(&mut self, ui: &mut Ui) {
+        if self.report.files.is_empty() {
+            ui.add_space(38.);
+            ui.vertical_centered(|ui| {
+                ui.heading(if self.report.roots.is_empty() {
+                    "No game folders detected"
+                } else {
+                    "No matching installers"
+                });
+                ui.colored_label(
+                    MUTED,
+                    "Use Add folder to scan a game or library in another location.",
+                );
+            });
+            return;
+        }
+        let query = self.filter.trim().to_lowercase();
+        let visible: Vec<_> = self
+            .report
+            .files
+            .iter()
+            .enumerate()
+            .filter(|(_, file)| {
+                query.is_empty()
+                    || file
+                        .path()
+                        .to_string_lossy()
+                        .to_lowercase()
+                        .contains(&query)
+                    || file.kind.to_lowercase().contains(&query)
+                    || file.source.to_lowercase().contains(&query)
+            })
+            .collect();
+        ui.horizontal(|ui| {
+            ui.add(
+                egui::TextEdit::singleline(&mut self.filter)
+                    .hint_text("Filter by game, launcher or installer")
+                    .desired_width(310.),
+            );
+            if ui.button("Select visible").clicked() {
+                for (i, _) in &visible {
+                    self.selected[*i] = true;
+                }
+            }
+            if ui.button("Clear all").clicked() {
+                self.selected.fill(false);
+            }
+            ui.colored_label(MUTED, "Largest first");
+        });
+        if visible.is_empty() {
+            ui.label("No installers match your filter.");
+        }
+        ScrollArea::vertical()
+            .id_salt("results")
+            .show_rows(ui, 56., visible.len(), |ui, rows| {
+                for row in rows {
+                    let (i, file) = visible[row];
+                    ui.push_id(i, |ui| installer_row(ui, file, &mut self.selected[i]));
+                }
+            });
+    }
+
+    fn folders(&mut self, ui: &mut Ui) {
+        ScrollArea::vertical().id_salt("folders").show(ui, |ui| {
+            for path in self.manual.clone() {
+                ui.horizontal(|ui| {
+                    if ui
+                        .button("Forget")
+                        .on_hover_text("Remove from this session's scan list")
+                        .clicked()
+                    {
+                        self.manual.retain(|p| *p != path);
+                        self.start(vec![]);
+                    }
+                    ui.label(format!("Added folder · {}", path.display()));
+                });
+            }
+            for (source, path) in &self.report.roots {
+                ui.colored_label(MINT, source);
+                ui.label(path.display().to_string());
+                ui.separator();
+            }
+        });
+    }
+
+    fn footer(&mut self, ui: &mut Ui) {
+        let selection = self
+            .report
+            .files
+            .iter()
+            .zip(&self.selected)
+            .filter(|(_, on)| **on)
+            .map(|(file, _)| file);
+        let count = selection.clone().count();
+        let bytes = selection
+            .clone()
+            .map(Installer::bytes)
+            .fold(0, u64::saturating_add);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{count} selected   ·   {}", size(bytes))).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .add_enabled(count > 0, action("Review selection"))
+                    .clicked()
+                {
+                    self.review = selection.cloned().collect();
+                }
+            });
+        });
+    }
+
+    fn confirm(&mut self, ctx: &egui::Context) {
+        let modal = egui::Modal::new(egui::Id::unique("confirm"))
+            .frame(Frame::popup(&ctx.global_style()).inner_margin(18))
+            .show(ctx, |ui| {
+                ui.set_width(535.);
+                let count = self.review.len();
+                let bytes = self
+                    .review
+                    .iter()
+                    .map(Installer::bytes)
+                    .fold(0, u64::saturating_add);
+                let noun = if count == 1 { "file" } else { "files" };
+                ui.heading(format!("Recycle {count} {noun} ({})?", size(bytes)));
+                ui.label(concat!(
+                    "Close games and launchers first. You can restore files from ",
+                    "the trash until you empty it to free the space."
+                ));
+                ScrollArea::vertical().max_height(200.).show(ui, |ui| {
+                    for file in &self.review {
+                        ui.label(file.path().display().to_string());
+                        ui.separator();
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        ui.close();
+                    }
+                    if ui.add(action("Move to trash")).clicked() {
+                        let files = std::mem::take(&mut self.review);
+                        self.start(files);
+                    }
+                });
+            });
+        if modal.should_close() {
+            self.review.clear();
+        }
+    }
+
+    fn draw(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        self.poll();
+        if self.worker.is_some() {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.centered_and_justified(|ui| {
+                    ui.heading(&self.status);
+                });
+            });
+            ctx.request_repaint_after(Duration::from_millis(80));
+            return;
+        }
+        egui::Panel::bottom("selection")
+            .frame(Frame::NONE.fill(SURFACE).inner_margin(16))
+            .show(ui, |ui| self.footer(ui));
+        egui::CentralPanel::default()
+            .frame(Frame::NONE.fill(BG).inner_margin(22))
+            .show(ui, |ui| {
+                self.header(ui);
+                match self.tab {
+                    Tab::Files => self.files(ui),
+                    Tab::Folders => self.folders(ui),
+                    Tab::Issues => {
+                        ScrollArea::vertical().id_salt("issues").show(ui, |ui| {
+                            for message in &self.report.warnings {
+                                ui.label(message);
+                                ui.separator();
+                            }
+                        });
+                    }
+                }
+            });
+        if !self.review.is_empty() {
+            self.confirm(&ctx);
+        }
+        if self.worker.is_some() {
+            ctx.request_repaint();
+        }
+    }
+}
+
+fn installer_row(ui: &mut Ui, file: &Installer, selected: &mut bool) {
+    let path = file.path().display().to_string();
+    let name = file
+        .path()
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy();
+    let title = format!("{name}   ·   {}   ·   {}", file.kind, file.source);
+    Frame::NONE
+        .fill(SURFACE)
+        .corner_radius(6)
+        .inner_margin(8)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.set_min_height(40.);
+            ui.horizontal(|ui| {
+                ui.checkbox(selected, "").on_hover_text(&path);
+                ui.allocate_ui_with_layout(
+                    egui::vec2(ui.available_width() - 105., 40.),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.y = 3.;
+                        ui.add(Label::new(RichText::new(title).strong()).truncate());
+                        ui.add(Label::new(RichText::new(&path).size(13.).color(MUTED)).truncate())
+                            .on_hover_text(&path);
+                    },
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(size(file.bytes())).color(MINT));
+                });
+            });
+        });
+}
+
+fn action(title: &str) -> Button<'_> {
+    Button::new(RichText::new(title).color(BG).strong()).fill(MINT)
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, PointerButton, Pos2, RawInput, Rect, Shape};
+    use std::fs;
+
+    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<Event>) -> Vec<(String, Rect)> {
+        let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(740., 490.));
+        let input = RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| app.draw(ui));
+        output.textures_delta.clear();
+        output
+            .shapes
+            .into_iter()
+            .filter_map(|s| match s.shape {
+                Shape::Text(text) => {
+                    Some((text.galley.text().to_owned(), text.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn click(ctx: &egui::Context, app: &mut App, title: &str) {
+        let labels = frame(ctx, app, vec![]);
+        let pos = labels
+            .iter()
+            .find(|(t, _)| t == title)
+            .unwrap_or_else(|| panic!("Missing {title} in {labels:?}"))
+            .1
+            .center();
+        for pressed in [true, false] {
+            frame(
+                ctx,
+                app,
+                vec![
+                    Event::PointerMoved(pos),
+                    Event::PointerButton {
+                        pos,
+                        button: PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+    }
+
+    #[test]
+    fn review_respects_filter_and_cancel_keeps_files() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("Redist");
+        fs::create_dir(&dir).unwrap();
+        for name in ["dxsetup.exe", "vcredist_x86.exe"] {
+            fs::write(dir.join(name), b"sample").unwrap();
+        }
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let mut app = App {
+            report: steam_cleaner::run(std::slice::from_ref(&dir), false),
+            selected: vec![false, false],
+            ..Default::default()
+        };
+        frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, "Review selection");
+        assert!(app.review.is_empty());
+        app.filter = "Visual".into();
+        click(&ctx, &mut app, "Select visible");
+        app.filter = "DirectX".into();
+        click(&ctx, &mut app, "Review selection");
+        assert_eq!(app.review.len(), 1);
+        assert_eq!(app.review[0].kind, "Visual C++");
+        frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, "Cancel");
+        assert!(app.review.is_empty());
+        assert!(app.worker.is_none());
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+    }
+}

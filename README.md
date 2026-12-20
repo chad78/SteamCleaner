@@ -1,38 +1,64 @@
 # Steam Cleaner
 
-[![forthebadge](http://forthebadge.com/images/badges/built-by-developers.svg)](http://forthebadge.com)
-[![forthebadge](http://forthebadge.com/images/badges/built-with-swag.svg)](http://forthebadge.com)
-[![forthebadge](http://forthebadge.com/images/badges/built-with-love.svg)](http://forthebadge.com)
+Steam Cleaner finds copies of prerequisite installers bundled with PC games. Review the files, select the ones you want to remove and send them to the Windows Recycle Bin or Linux trash. The scan runs locally and starts with **nothing selected**.
 
-![images](https://i.imgur.com/FqwAzBI.gif)
+This is a Rust beta of [Chad's fork](https://github.com/chad78/SteamCleaner) of [Andrew Sampson's Steam Cleaner](https://github.com/Codeusa/SteamCleaner). It replaces version 2.4's Windows-only .NET app. There are no advertisements, background update requests or administrator prompts.
 
-### What is it?
+## Using the desktop app
 
-Steam Cleaner is a tool that will remove large amounts of data left behind by Steam, Origin, Uplay and GoG. This tool can clear up gigabytes of data in a few seconds. There is no configuration needed, simply run it and it will detect all your installed games and then some.
+1. Run `steam-cleaner.exe` on Windows or `steam-cleaner` on Linux as your regular user. Open **Folders** to check the scan locations. **Add folder** accepts a game, a library of games, a Steam installation or an installer folder. Added folders last for the session.
+2. Check **Issues** if present. Unavailable folders or invalid manifests can leave the results incomplete. Use **Rescan** after changing a library.
+3. Review the largest files first. Filter by path, launcher or installer type. **Select visible** adds the matches to your selection. **Clear all** clears it across filters.
+4. Close games and launchers. Choose **Review selection** to see every selected path, including hidden matches. **Cancel** leaves the files untouched. **Move to trash** runs the cleanup and scans again.
+5. Start your games before emptying the bin. Restore any needed files using the operating system. The displayed sizes are file lengths. Disk space is recovered only after the items leave the trash.
 
+Keep installers for games that have yet to run or need offline repair. A matching name cannot establish whether a file is still needed. Launchers may restore the files on verification or update. Windows may deny changes to protected installations. Steam Cleaner reports failures and has no permanent-delete fallback.
 
+## What gets scanned
 
-This software is under development 
+| Source | Discovery |
+| --- | --- |
+| Steam on Windows | User and machine registry entries, Program Files |
+| Steam on Linux | Standard Steam, Debian, Flatpak and Snap locations |
+| Additional Steam libraries | Current and legacy `libraryfolders.vdf` entries and older `BaseInstallFolder_*` values. Only the corresponding `steamapps/common` trees are scanned. |
+| EA app and Origin | EA Games and Electronic Arts registry entries and default game folders |
+| Ubisoft Connect and Uplay | Launcher install keys and default games folder |
+| GOG Galaxy | GOG game registry entries and default games folder |
+| Epic Games | Completed installations in launcher `.item` manifests |
+| Battle.net | Installation paths from the Agent's protobuf `product.db` |
+| Nexon | `installedApps` entries in `apps-settings.db` and the default library |
+| Desura and GameStop | Legacy uninstall registry entries |
+| Other locations | **Add folder** on either platform |
 
-### How to install and run Steam Cleaner
+Non-Steam automatic detection is Windows-only. Launchers can change formats or omit install locations. Use the actual local game folder for an unrecognized installation. Selecting a Steam installation also reads its library list.
 
-#### Install from Releases
+The scanner looks for known DirectX, Visual C++, Unreal Engine, .NET, PhysX, XNA and OpenAL installer names under recognized installer directories. It includes selected DirectX cabinets only alongside `DXSETUP.exe`. See [the matching rules](src/scan.rs). Scans are depth-limited and don't create folders. Steamworks Shared, Proton runtimes, protected game locations and common saves, mods and workshop directories are excluded. The old broad matches for executable files, shared libraries and Ren'Py platform files have been retired.
 
-- Download the latest build from: https://github.com/Codeusa/SteamCleaner/releases/latest
+The app skips symlinks and Windows reparse points. It rechecks the path, file type, size and timestamps immediately before recycling. Use trusted game folders and avoid concurrent changes. The final filesystem check and the system trash operation are separate steps.
 
-- Run it
+## Read-only command line
 
+Run `steam-scan` without arguments for automatic discovery or pass folders to limit the starting locations. The command has no cleanup mode.
 
-### Contact
+```powershell
+.\steam-scan.exe "D:\SteamLibrary" "D:\EA Games"
+```
 
+Each output line has tab-separated bytes, launcher, prerequisite and full path. Counts and warnings go to standard error. Exit code 2 means the scan reported issues.
 
-[![twitter](https://img.shields.io/twitter/follow/andrewmd5.svg?style=social)](https://twitter.com/andrewmd5)
+## Build and test
 
-[Website](https://andrew.im)
+Use stable Rust with Cargo (edition 2024, Rust 1.95 or newer). The Windows MSVC target needs Visual Studio C++ build tools and the Windows SDK. Linux desktop builds use X11 or Wayland, OpenGL and a file chooser portal. Linux cleanup requires GIO (`libglib2.0-bin` on Debian or Ubuntu).
 
-### Borderless Gaming
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --all-targets
+cargo build --locked --release --bins
+```
 
-Be sure to also check out [Borderless Gaming](http://store.steampowered.com/app/388080)
+Executables land in `target/release`. To build just the terminal scanner, use `cargo build --locked --release --no-default-features --bin steam-scan`. The [build workflow](.github/workflows/build.yml) checks Windows and Linux and packages binaries as workflow artifacts.
 
-[![forthebadge](http://forthebadge.com/images/badges/fuck-it-ship-it.svg)](http://forthebadge.com)
-[![forthebadge](http://forthebadge.com/images/badges/no-ragrets.svg)](http://forthebadge.com)
+## License
+
+[GNU GPL version 3](LICENSE). The original C# implementation remains in [the fork's history](https://github.com/chad78/SteamCleaner/tree/166f7a4d0e3ee63631ae833fea344e45f576c1b1).

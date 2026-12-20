@@ -1,0 +1,40 @@
+[package]
+name = "steam-cleaner"
+default-run = "steam-cleaner"
+version = "3.0.0-beta.1"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-only"
+repository = "https://github.com/chad78/SteamCleaner"
+description = "Review and recycle leftover game prerequisite installers"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:eframe", "dep:rfd"]
+
+[[bin]]
+name = "steam-cleaner"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[dependencies]
+eframe = { optional = true, version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "clipboard"] }
+keyvalues-parser = "0.2.4"
+rfd = { version = "0.18", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+serde_json = "1"
+prost = "0.14"
+winreg = "0.56"
+windows = { version = "0.101", features = ["Win32_System_Com", "Win32_UI_Shell"] }
+
+[dev-dependencies]
+serde_json = "1"
+prost = "0.14"
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true
