@@ -1,4 +1,3 @@
-use super::{AMBER, MINT, MUTED, SURFACE};
 use eframe::egui::{self, Frame, RichText, ScrollArea, Ui};
 use steam_cleaner::{DuplicateReport, Game, GameGroup};
 
@@ -91,7 +90,8 @@ impl View {
         ScrollArea::vertical().id_salt("duplicates").show(ui, |ui| {
             if !report.warnings.is_empty() {
                 ui.collapsing(
-                    RichText::new(format!("Scan issues  {}", report.warnings.len())).color(AMBER),
+                    RichText::new(format!("Scan issues  {}", report.warnings.len()))
+                        .color(ui.visuals().warn_fg_color),
                     |ui| {
                         for issue in &report.warnings {
                             ui.label(issue);
@@ -132,14 +132,14 @@ impl View {
                 }
                 shown += 1;
                 Frame::NONE
-                    .fill(SURFACE)
+                    .fill(ui.visuals().window_fill)
                     .corner_radius(8)
                     .inner_margin(10)
                     .show(ui, |ui| {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(&group.title).strong().size(18.));
-                            ui.colored_label(MINT, group.reason);
+                            ui.colored_label(ui.visuals().hyperlink_color, group.reason);
                         });
                         for game in &group.installs {
                             ui.separator();
@@ -169,18 +169,18 @@ fn game_row(ui: &mut Ui, game: &Game) {
     let path = game.path.display().to_string();
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(&game.title).strong());
-        ui.colored_label(MINT, game.source);
+        ui.colored_label(ui.visuals().hyperlink_color, game.source);
         if let Some(id) = &game.id {
-            ui.colored_label(MUTED, format!("ID {id}"));
+            ui.colored_label(ui.visuals().weak_text_color(), format!("ID {id}"));
         }
         if game.folder_title {
-            ui.colored_label(MUTED, "Folder name");
+            ui.colored_label(ui.visuals().weak_text_color(), "Folder name");
         }
         if ui.small_button("Copy path").clicked() {
             ui.ctx().copy_text(path.clone());
         }
     });
-    ui.colored_label(MUTED, path);
+    ui.colored_label(ui.visuals().weak_text_color(), path);
 }
 
 #[cfg(test)]

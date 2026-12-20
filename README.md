@@ -6,6 +6,8 @@ This is a Rust beta of [Chad's fork](https://github.com/chad78/SteamCleaner) of 
 
 ## Using the desktop app
 
+Choose **System**, **Light** or **Dark** from the **Theme** menu at the top of the window. System follows your desktop appearance by default. Steam Cleaner remembers your choice between launches.
+
 1. Run `steam-cleaner.exe` on Windows or `steam-cleaner` on Linux as your regular user. Open **Folders** to check the scan locations. **Add folder** accepts a game, a library of games, a Steam installation or an installer folder. Added folders last for the session.
 2. Check **Issues** if present. Unavailable folders or invalid manifests can leave the results incomplete. Use **Rescan** after changing a library.
 3. Review the largest files first. Filter by path, launcher or installer type. **Select visible** adds the matches to your selection. **Clear all** clears it across filters.

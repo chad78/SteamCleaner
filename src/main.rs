@@ -1,6 +1,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use eframe::egui::{self, Button, Color32, Frame, Label, RichText, ScrollArea, Ui};
+use eframe::egui::{self, Button, Frame, Label, RichText, ScrollArea, Ui};
 use std::{
     path::PathBuf,
     thread::{self, JoinHandle},
@@ -8,12 +8,8 @@ use std::{
 };
 use steam_cleaner::{DuplicateReport, Installer, Report, size};
 
-const BG: Color32 = Color32::from_rgb(15, 23, 36);
-const SURFACE: Color32 = Color32::from_rgb(25, 37, 54);
-const MINT: Color32 = Color32::from_rgb(100, 226, 196);
-const TEXT: Color32 = Color32::from_rgb(234, 241, 250);
-const MUTED: Color32 = Color32::from_rgb(166, 187, 210);
-const AMBER: Color32 = Color32::from_rgb(255, 197, 116);
+mod appearance;
+use appearance::configure;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -27,31 +23,16 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             configure(&cc.egui_ctx);
-            let mut app = App::default();
+            let mut app = App {
+                theme_path: appearance::settings_path(),
+                ..Default::default()
+            };
+            cc.egui_ctx
+                .set_theme(appearance::load(app.theme_path.as_deref()));
             app.start(vec![]);
             Ok(Box::new(app))
         }),
     )
-}
-
-fn configure(ctx: &egui::Context) {
-    ctx.set_theme(egui::Theme::Dark);
-    ctx.global_style_mut(|style| {
-        style.visuals.panel_fill = BG;
-        style.visuals.window_fill = SURFACE;
-        style.visuals.override_text_color = Some(TEXT);
-        style.visuals.selection.bg_fill = Color32::from_rgb(23, 109, 110);
-        style.visuals.widgets.inactive.bg_fill = Color32::from_rgb(44, 62, 84);
-        style.visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(44, 62, 84);
-        style.spacing.button_padding = egui::vec2(12., 8.);
-        style.spacing.item_spacing = egui::vec2(10., 8.);
-        style.spacing.interact_size.y = 30.;
-        style.spacing.icon_width = 18.;
-        style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1., MUTED);
-        for font in style.text_styles.values_mut() {
-            font.size += 1.;
-        }
-    });
 }
 
 #[derive(Default, PartialEq)]
@@ -72,6 +53,7 @@ mod game_view;
 
 #[derive(Default)]
 struct App {
+    theme_path: Option<PathBuf>,
     manual: Vec<PathBuf>,
     report: Report,
     selected: Vec<bool>,
@@ -177,7 +159,10 @@ impl App {
                     self.manual.push(folder);
                     self.start(vec![]);
                 }
-                ui.colored_label(MUTED, &self.status);
+                if appearance::menu(ui, self.theme_path.as_deref()).is_err() {
+                    self.status = "Theme not saved".into();
+                }
+                ui.colored_label(ui.visuals().weak_text_color(), &self.status);
             });
         });
         if self.tab == Tab::Duplicates {
@@ -188,11 +173,14 @@ impl App {
                     let label = if count == 1 { "group" } else { "groups" };
                     ui.label(
                         RichText::new(format!("{count} {label}"))
-                            .color(MINT)
+                            .color(ui.visuals().hyperlink_color)
                             .size(20.)
                             .strong(),
                     );
-                    ui.colored_label(MUTED, format!("·  {examined} installations checked"));
+                    ui.colored_label(
+                        ui.visuals().weak_text_color(),
+                        format!("·  {examined} installations checked"),
+                    );
                     if ui.available_width() > 370. {
                         ui.label("Use All games to compare sequels and other titles.");
                     }
@@ -207,8 +195,13 @@ impl App {
                 .map(Installer::bytes)
                 .fold(0, u64::saturating_add);
             ui.horizontal(|ui| {
-                ui.label(RichText::new(size(total)).size(32.).strong().color(MINT));
-                ui.colored_label(MUTED, "in prerequisite installers");
+                ui.label(
+                    RichText::new(size(total))
+                        .size(32.)
+                        .strong()
+                        .color(ui.visuals().hyperlink_color),
+                );
+                ui.colored_label(ui.visuals().weak_text_color(), "in prerequisite installers");
             });
             ui.label("Keep installers for games you haven't started yet. A repair or update may download them again.");
             ui.add_space(10.);
@@ -236,7 +229,7 @@ impl App {
                 ui.selectable_value(
                     &mut self.tab,
                     Tab::Issues,
-                    RichText::new(format!("Issues  {count}")).color(AMBER),
+                    RichText::new(format!("Issues  {count}")).color(ui.visuals().warn_fg_color),
                 );
             }
         });
@@ -253,7 +246,7 @@ impl App {
                     "No matching installers"
                 });
                 ui.colored_label(
-                    MUTED,
+                    ui.visuals().weak_text_color(),
                     "Use Add folder to scan a game or library in another location.",
                 );
             });
@@ -290,7 +283,7 @@ impl App {
             if ui.button("Clear all").clicked() {
                 self.selected.fill(false);
             }
-            ui.colored_label(MUTED, "Largest first");
+            ui.colored_label(ui.visuals().weak_text_color(), "Largest first");
         });
         if visible.is_empty() {
             ui.label("No installers match your filter.");
@@ -321,7 +314,7 @@ impl App {
                 });
             }
             for (source, path) in &self.report.roots {
-                ui.colored_label(MINT, source);
+                ui.colored_label(ui.visuals().hyperlink_color, source);
                 ui.label(path.display().to_string());
                 ui.separator();
             }
@@ -331,7 +324,7 @@ impl App {
     fn footer(&mut self, ui: &mut Ui) {
         if self.tab == Tab::Duplicates {
             ui.horizontal(|ui| {
-                ui.colored_label(MINT, "Read only");
+                ui.colored_label(ui.visuals().hyperlink_color, "Read only");
                 ui.label(
                     "Connect all drives and rescan. Use the launcher to uninstall any unwanted copies.",
                 );
@@ -354,7 +347,7 @@ impl App {
             ui.label(RichText::new(format!("{count} selected   ·   {}", size(bytes))).strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
-                    .add_enabled(count > 0, action("Review selection"))
+                    .add_enabled(count > 0, action(ui, "Review selection"))
                     .clicked()
                 {
                     self.review = selection.cloned().collect();
@@ -390,7 +383,7 @@ impl App {
                     if ui.button("Cancel").clicked() {
                         ui.close();
                     }
-                    if ui.add(action("Move to trash")).clicked() {
+                    if ui.add(action(ui, "Move to trash")).clicked() {
                         let files = std::mem::take(&mut self.review);
                         self.start(files);
                     }
@@ -415,10 +408,14 @@ impl App {
         }
         let padding = if self.tab == Tab::Duplicates { 10 } else { 16 };
         egui::Panel::bottom("selection")
-            .frame(Frame::NONE.fill(SURFACE).inner_margin(padding))
+            .frame(
+                Frame::NONE
+                    .fill(ui.visuals().window_fill)
+                    .inner_margin(padding),
+            )
             .show(ui, |ui| self.footer(ui));
         egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(BG).inner_margin(22))
+            .frame(Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(22))
             .show(ui, |ui| {
                 self.header(ui);
                 match self.tab {
@@ -457,7 +454,7 @@ fn installer_row(ui: &mut Ui, file: &Installer, selected: &mut bool) {
         .to_string_lossy();
     let title = format!("{name}   ·   {}   ·   {}", file.kind, file.source);
     Frame::NONE
-        .fill(SURFACE)
+        .fill(ui.visuals().window_fill)
         .corner_radius(6)
         .inner_margin(8)
         .show(ui, |ui| {
@@ -471,19 +468,27 @@ fn installer_row(ui: &mut Ui, file: &Installer, selected: &mut bool) {
                     |ui| {
                         ui.spacing_mut().item_spacing.y = 3.;
                         ui.add(Label::new(RichText::new(title).strong()).truncate());
-                        ui.add(Label::new(RichText::new(&path).size(13.).color(MUTED)).truncate())
-                            .on_hover_text(&path);
+                        ui.add(
+                            Label::new(
+                                RichText::new(&path)
+                                    .size(13.)
+                                    .color(ui.visuals().weak_text_color()),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text(&path);
                     },
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(RichText::new(size(file.bytes())).color(MINT));
+                    ui.label(RichText::new(size(file.bytes())).color(ui.visuals().hyperlink_color));
                 });
             });
         });
 }
 
-fn action(title: &str) -> Button<'_> {
-    Button::new(RichText::new(title).color(BG).strong()).fill(MINT)
+fn action<'a>(ui: &Ui, title: &'a str) -> Button<'a> {
+    Button::new(RichText::new(title).color(ui.visuals().panel_fill).strong())
+        .fill(ui.visuals().hyperlink_color)
 }
 
 impl eframe::App for App {
@@ -542,6 +547,38 @@ mod tests {
                 ],
             );
         }
+    }
+
+    #[test]
+    fn theme_menu_changes_and_remembers_each_preference() {
+        use egui::ThemePreference::{Dark, Light, System};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings/theme");
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let mut app = App {
+            theme_path: Some(path.clone()),
+            ..Default::default()
+        };
+        ctx.set_theme(appearance::load(Some(&path)));
+        frame(&ctx, &mut app, vec![]);
+        for (current, label, expected) in [
+            ("System", "Light", Light),
+            ("Light", "Dark", Dark),
+            ("Dark", "System", System),
+        ] {
+            click(&ctx, &mut app, &format!("Theme · {current}"));
+            frame(&ctx, &mut app, vec![]);
+            click(&ctx, &mut app, label);
+            frame(&ctx, &mut app, vec![]);
+            assert_eq!(ctx.options(|o| o.theme_preference), expected);
+            assert_eq!(appearance::load(Some(&path)), expected);
+            if expected != System {
+                assert_eq!(ctx.global_style().visuals.dark_mode, expected == Dark);
+            }
+        }
+        fs::write(&path, "unknown").unwrap();
+        assert_eq!(appearance::load(Some(&path)), System);
     }
 
     #[test]
