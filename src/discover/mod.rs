@@ -19,6 +19,7 @@ pub struct Libraries {
     pub warnings: Vec<String>,
     seen: HashSet<PathBuf>,
     games: HashMap<PathBuf, games::Label>,
+    steam_libraries: HashSet<PathBuf>,
 }
 
 impl Libraries {
@@ -38,6 +39,15 @@ impl Libraries {
                     libraries.steam(&home.join(folder));
                 }
             }
+        }
+        if automatic {
+            libraries.steam_libraries.extend(
+                libraries
+                    .roots
+                    .iter()
+                    .filter(|(source, _)| *source == "Steam")
+                    .map(|(_, path)| path_key(path)),
+            );
         }
         for path in manual {
             let path = if path.is_relative() {

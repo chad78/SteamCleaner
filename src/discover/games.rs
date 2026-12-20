@@ -14,6 +14,8 @@ pub struct Game {
     pub id: Option<String>,
     pub path: PathBuf,
     pub folder_title: bool,
+    /// Evidence from local launcher data, which may be stale or ambiguous.
+    pub evidence: Option<&'static str>,
 }
 
 #[derive(Debug)]
@@ -37,6 +39,7 @@ pub(super) struct Label {
     source: &'static str,
     name: Option<String>,
     id: Option<String>,
+    evidence: Option<&'static str>,
 }
 
 impl Label {
@@ -51,6 +54,7 @@ impl Label {
             source,
             name: clean(name),
             id: clean(id),
+            evidence: None,
         }
     }
 }
@@ -131,6 +135,12 @@ impl Libraries {
                         continue;
                     };
                     if let Some((dir, label)) = steam_game(&bytes) {
+                        let mut label = label;
+                        label.evidence = Some(if self.steam_libraries.contains(&path_key(path)) {
+                            "Steam library and manifest"
+                        } else {
+                            "Steam manifest only"
+                        });
                         manifests.insert(path_key(&path.join(dir)), label);
                     } else {
                         self.warn(&acf, "Invalid Steam app manifest");
@@ -191,6 +201,9 @@ impl Libraries {
         if !game_folder(path) || found.contains_key(&key) {
             return;
         }
+        let evidence = label
+            .evidence
+            .or_else(|| self.games.contains_key(&key).then_some("Launcher record"));
         let entries = self.entries(path);
         if entries.is_empty() {
             return;
@@ -231,6 +244,7 @@ impl Libraries {
                 source: label.source,
                 id: label.id,
                 folder_title: label.name.is_none(),
+                evidence,
                 title: label.name.unwrap_or_else(|| name(path)),
                 path: path.into(),
             },
@@ -525,6 +539,37 @@ mod tests {
             format!(r#""AppState" {{ "appid" "{id}" "name" "{title}" "installdir" "{folder}" }}"#),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn reports_evidence_without_claiming_which_copy_is_active() {
+        let root = tempdir().unwrap();
+        let one = root.path().join("one");
+        let two = root.path().join("two");
+        steam(&one, "Example", "Example", 123);
+        steam(&two, "Example", "Example", 123);
+        let mut libs = Libraries::discover(&[one.clone(), two.clone()], false);
+        libs.steam_libraries
+            .insert(path_key(&one.join("steamapps/common")));
+        let report = libs.inventory();
+        let installs = &report.groups[0].installs;
+        assert_eq!(installs.len(), 2);
+        assert_eq!(
+            installs
+                .iter()
+                .find(|g| g.path.starts_with(&one))
+                .unwrap()
+                .evidence,
+            Some("Steam library and manifest")
+        );
+        assert_eq!(
+            installs
+                .iter()
+                .find(|g| g.path.starts_with(&two))
+                .unwrap()
+                .evidence,
+            Some("Steam manifest only")
+        );
     }
 
     #[test]

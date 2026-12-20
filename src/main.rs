@@ -615,6 +615,31 @@ mod tests {
     }
 
     #[test]
+    fn game_folder_button_reports_unavailable_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("Orbit");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("game.exe"), b"game").unwrap();
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let mut app = App {
+            games: Some(steam_cleaner::find_duplicates(&[temp.path().into()], false)),
+            ..Default::default()
+        };
+        click(&ctx, &mut app, "Duplicate games");
+        click(&ctx, &mut app, "All games");
+        fs::remove_dir_all(&dir).unwrap();
+        click(&ctx, &mut app, "Open folder");
+        let labels = frame(&ctx, &mut app, vec![]);
+        assert!(
+            labels
+                .iter()
+                .any(|(text, _)| text.contains("Folder is unavailable")),
+            "{labels:?}"
+        );
+    }
+
+    #[test]
     fn review_respects_filter_and_cancel_keeps_files() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().join("Redist");

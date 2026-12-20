@@ -30,6 +30,8 @@ Connect the drives you want to compare and open **Duplicate games**. Choose **Re
 
 Steam app manifests, launcher records, local GOG game information and Epic installation markers supply IDs or titles where available. A directory registered twice counts once. Matching uses local metadata and title patterns without a game database. Similar names may refer to different games. Unusual subtitles, localized names and renamed folders can prevent matches. The scanner cannot tell which save data or edition you want to keep.
 
+Use **Open folder** beside a game to open its location in the system file manager. **Copy path** copies its location. A **Steam library and manifest** label means the scan found a game manifest in a Steam library detected from local configuration or common installation locations. **Steam manifest only** means a manifest was found without that library being automatically detected. **Launcher record** means another launcher’s local record names the folder. Records can be stale, and multiple copies can have records. These labels do not prove which copy the launcher will start. If no such evidence is available, the app shows **Launcher status unknown**. Verify the location in the launcher before choosing a copy to remove.
+
 The game comparison is **read-only**. Check the launcher, ID and installation path before choosing whether to uninstall through that launcher. Only files in the separate **Installers** view can be recycled.
 
 ## What gets scanned

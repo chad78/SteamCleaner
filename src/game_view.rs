@@ -50,6 +50,7 @@ pub(super) struct View {
     mode: Mode,
     scope: Scope,
     query: String,
+    open_error: Option<String>,
 }
 
 impl View {
@@ -74,6 +75,9 @@ impl View {
                     .hint_text("Game, drive or launcher"),
             );
         });
+        if let Some(error) = &self.open_error {
+            ui.colored_label(ui.visuals().warn_fg_color, error);
+        }
         let query = self.query.trim().to_lowercase();
         let matches = |game: &Game| {
             query.is_empty()
@@ -117,7 +121,7 @@ impl View {
                     ui.label("No installations to show.");
                 }
                 for game in games {
-                    game_row(ui, game);
+                    game_row(ui, game, &mut self.open_error);
                     ui.separator();
                 }
                 return;
@@ -143,7 +147,7 @@ impl View {
                         });
                         for game in &group.installs {
                             ui.separator();
-                            game_row(ui, game);
+                            game_row(ui, game, &mut self.open_error);
                         }
                     });
             }
@@ -165,7 +169,7 @@ impl View {
     }
 }
 
-fn game_row(ui: &mut Ui, game: &Game) {
+fn game_row(ui: &mut Ui, game: &Game, open_error: &mut Option<String>) {
     let path = game.path.display().to_string();
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(&game.title).strong());
@@ -176,11 +180,34 @@ fn game_row(ui: &mut Ui, game: &Game) {
         if game.folder_title {
             ui.colored_label(ui.visuals().weak_text_color(), "Folder name");
         }
+        if let Some(evidence) = game.evidence {
+            ui.label(evidence).on_hover_text("Local records can be stale or ambiguous. Verify in the launcher before removing a copy.");
+        } else {
+            ui.label("Launcher status unknown").on_hover_text("No launcher registration could be established for this folder.");
+        }
+        if ui.small_button("Open folder").clicked() {
+            *open_error = open_folder(&game.path).err().map(|e| format!("Could not open {} — {e}", game.path.display()));
+        }
         if ui.small_button("Copy path").clicked() {
             ui.ctx().copy_text(path.clone());
         }
     });
     ui.colored_label(ui.visuals().weak_text_color(), path);
+}
+
+fn open_folder(path: &std::path::Path) -> std::io::Result<()> {
+    if !path.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "Folder is unavailable",
+        ));
+    }
+    #[cfg(windows)]
+    let mut command = std::process::Command::new("explorer.exe");
+    #[cfg(not(windows))]
+    let mut command = std::process::Command::new("xdg-open");
+    command.arg(path).spawn()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -207,6 +234,7 @@ mod tests {
                 path: "example".into(),
                 id: None,
                 folder_title: false,
+                evidence: None,
             });
             assert!(Scope::All.matches(&group));
             assert_eq!(Scope::Same.matches(&group), same);
