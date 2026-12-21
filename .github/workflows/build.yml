@@ -19,7 +19,7 @@ jobs:
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked --all-targets
       - if: runner.os == 'Windows'
-        run: cargo +stable test --locked --test operations recycle_disposable_windows_installer -- --ignored
+        run: cargo +stable test --locked --test operations recycle_disposable_windows -- --ignored
       - run: cargo +stable build --locked --release --bins
       - uses: actions/upload-artifact@v6
         with:

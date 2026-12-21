@@ -1,4 +1,6 @@
-# Games Rustodian 1.0.0 user guide
+# Games Rustodian user guide
+
+This guide follows the current source. Batch cleanup, folder dates and the recent matching fixes are awaiting the next downloadable release.
 
 [Download Games Rustodian](https://github.com/chad78/SteamCleaner/releases/tag/1.0.0) · [Overview](README.md) · [License](LICENSE)
 
@@ -51,7 +53,21 @@ Comparison rows highlight the newest known folder, most recently modified folder
 
 **Keep** marks your preferred installation and shows the combined size of the other connected copies where measurement is complete. Shared data, hard links, compression and different editions can change actual savings. **Ignore match** hides that set of installations from matches. All games still lists each one. Clear ignored matches in Settings.
 
-**Steam lists this copy** means Steam's library list contains the app ID for the library with a matching app manifest. Other labels describe a different library, conflicting records, a known library with a manifest, or a manifest alone. Other launchers may provide a **Launcher record**. Records can be stale. Verify locations in the launcher and back up saves and mods first. **View in Steam** opens the app page. For a single matching library in automatically discovered Steam records, **Uninstall via Steam** offers a confirmation and rechecks the record. It sends the app ID to Steam, which chooses the installation. Kept, running and offline rows have no uninstall shortcut. Games Rustodian never recycles a game directory. Steam uninstalls are handled by the launcher and may bypass the Recycle Bin or trash.
+**Steam lists this copy** means Steam's library list contains the app ID for the library with a matching app manifest. Other labels describe a different library, conflicting records, a known library with a manifest, or a manifest alone. Other launchers may provide a **Launcher record**. Records can be stale. Verify locations in the launcher and back up saves and mods first. **View in Steam** opens the app page. For a single matching library in automatically discovered Steam records, **Uninstall via Steam** offers a confirmation and rechecks the record. It sends the app ID to Steam, which chooses the installation. Kept, running and offline rows have no uninstall shortcut. Individual duplicate rows do not recycle game folders. The separate Batch cleanup dialog can recycle entire reviewed duplicate folders. Steam uninstalls are handled by the launcher and may bypass the Recycle Bin or trash.
+
+## Batch duplicate cleanup
+
+Open **Duplicate games → Batch cleanup** to choose which connected copy to retain in each non-ignored matching group. The preview includes groups outside the current search filter. Related editions and groups with running games are skipped.
+
+Choose newest folder modification, newest folder creation, largest complete measured size, highest Steam build, or lowest drive letter/path. Select a second rule for ties or unavailable values. Numeric Steam builds are compared only for the same Steam app ID. Saved launcher preferences can favor keeping one storefront and removing another. An existing manual Keep mark takes priority, followed by keep-launcher, remove-launcher, Steam's listed copy when enabled, the primary rule and the tie breaker. Multiple manual Keep marks remain protected. A removal preference never removes the sole connected copy.
+
+**Generate preview** shows the full removal path and retained path for every proposal. Uncheck any removal you want to keep. Unknown or tied values that the second rule cannot resolve are skipped. Folder dates, size and matching titles are clues, and a proposed match can be wrong.
+
+Confirmation becomes available after three seconds. **Move selected game folders to trash** removes the entire selected folders, including saves and mods stored inside them. Back up needed content and close games and launchers first. This action uses the system Recycle Bin or trash and does not invoke launcher uninstalls. Launcher records may need repair, and shared or externally stored files may remain. No permanent-delete fallback is used if trash is unavailable.
+
+Before each removal the app rechecks both directory identities and timestamps, verifies the retained folder is still present and checks running processes. Changed, replaced or disconnected folders are reported as failures. Overlapping installation and library paths are excluded from the preview. Filesystem checks and recycling are separate operations, so avoid changing installations during cleanup.
+
+The dialog reports each outcome. **Stop after current folder** stops before the next operation. Successful removals leave the current inventory and saved offline snapshots. Restore from system trash before emptying it, then rescan. Moving to trash does not recover space until the trash is emptied.
 
 ## Storage and drive memory
 

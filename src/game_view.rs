@@ -58,13 +58,154 @@ pub(super) struct View {
     open_error: Option<String>,
     covers: HashMap<PathBuf, Option<egui::TextureHandle>>,
     pending: Option<(u32, String, PathBuf)>,
+    batch_open: bool,
+    batch_plan: Option<games_rustodian::batch::Plan>,
+    batch_selected: Vec<bool>,
+    batch_ready: Option<std::time::Instant>,
+    batch_worker: Option<std::thread::JoinHandle<games_rustodian::batch::Outcomes>>,
+    batch_control: games_rustodian::Control,
+    batch_results: games_rustodian::batch::Outcomes,
 }
 
 impl View {
     pub(super) fn confirming(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.batch_open || self.batch_worker.is_some()
     }
-    pub(super) fn show(&mut self, ui: &mut Ui, report: &DuplicateReport, prefs: &mut Preferences) {
+    pub(super) fn busy(&self) -> bool {
+        self.batch_worker.is_some()
+    }
+
+    fn batch_dialog(&mut self, ui: &mut Ui, report: &mut DuplicateReport, prefs: &mut Preferences) {
+        use games_rustodian::batch;
+        if self
+            .batch_worker
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+        {
+            match self.batch_worker.take().unwrap().join() {
+                Ok(results) => {
+                    let removed: Vec<_> = results
+                        .iter()
+                        .filter(|(_, r)| r.is_ok())
+                        .map(|(p, _)| p.clone())
+                        .collect();
+                    batch::remove_completed(report, &removed);
+                    prefs
+                        .library
+                        .snapshots
+                        .retain(|s| !removed.contains(&s.path));
+                    self.batch_results = results;
+                    self.batch_plan = None;
+                    self.batch_selected.clear();
+                }
+                Err(_) => {
+                    self.open_error =
+                        Some("Batch cleanup worker stopped. Rescan before continuing.".into())
+                }
+            }
+        }
+        if !self.batch_open && self.batch_worker.is_none() {
+            return;
+        }
+        let response=egui::Modal::new(egui::Id::unique("batch-cleanup")).show(ui.ctx(),|ui|{
+            ui.set_max_width((ui.ctx().viewport_rect().width()-60.).clamp(250.,850.));
+            ScrollArea::vertical().id_salt("batch-dialog-scroll")
+                .max_height((ui.ctx().viewport_rect().height()-100.).max(200.)).show(ui,|ui|{
+            ui.heading("Batch duplicate cleanup");
+            if self.batch_worker.is_some(){
+                let (n,path)=self.batch_control.status();
+                ui.label(format!("Processing installation {n}"));
+                ui.label(path);
+                ui.spinner();
+                if ui.button("Stop after current folder").clicked(){self.batch_control.cancel()}
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+                return;
+            }
+            ui.label("Choose one copy to retain in each matching group. Preview applies to all non-ignored groups, including those outside the current search filter.");
+            ui.weak("Related editions, running games and overlapping paths are excluded. Existing Keep marks take priority.");
+            let mut changed=false;
+            for (id,label,rule) in [
+                ("batch-primary","Keep by",&mut prefs.batch.primary),
+                ("batch-tie","If tied or unknown",&mut prefs.batch.tie),
+            ] {
+                ui.horizontal(|ui|{
+                    ui.label(label);
+                    egui::ComboBox::from_id_salt(id).selected_text(rule.label()).show_ui(ui,|ui|{
+                        for value in batch::Rule::ALL { changed|=ui.selectable_value(rule,value,value.label()).changed(); }
+                    });
+                });
+            }
+            for (id,label,value) in [
+                ("batch-keep-launcher","Always prefer keeping launcher",&mut prefs.batch.keep_launcher),
+                ("batch-remove-launcher","Always prefer removing launcher",&mut prefs.batch.remove_launcher),
+            ]{
+                ui.horizontal(|ui|{
+                    ui.label(label);
+                    egui::ComboBox::from_id_salt(id).selected_text(if value.is_empty(){"No preference"}else{value.as_str()}).show_ui(ui,|ui|{
+                        changed|=ui.selectable_value(value,String::new(),"No preference").changed();
+                        for source in games_rustodian::SOURCES {changed|=ui.selectable_value(value,source.to_string(),*source).changed();}
+                    });
+                });
+            }
+            changed|=ui.checkbox(&mut prefs.batch.prefer_steam_record,"Prefer keeping the copy Steam lists").changed();
+            ui.weak("Order of preference is manual Keep, keep-launcher, remove-launcher, Steam record, primary rule, then tie breaker. Launcher preferences never remove the only connected copy.");
+            if changed {self.batch_plan=None;self.batch_ready=None;}
+            if ui.button("Generate preview").clicked(){
+                let plan=batch::plan(report,&prefs.batch,&prefs.keep,&prefs.hidden);
+                self.batch_selected=vec![true;plan.removals.len()];
+                self.batch_plan=Some(plan);
+                self.batch_results.clear();
+                self.batch_ready=Some(std::time::Instant::now()+std::time::Duration::from_secs(3));
+            }
+            if let Some(plan)=&self.batch_plan {
+                let selected=self.batch_selected.iter().filter(|v|**v).count();
+                let bytes=plan.removals.iter().zip(&self.batch_selected).filter(|(_,s)|**s).filter_map(|(r,_)|r.bytes).fold(0u64,u64::saturating_add);
+                let unknown=plan.removals.iter().zip(&self.batch_selected).filter(|(r,s)|**s && r.bytes.is_none()).count();
+                ui.strong(format!("{selected} folders selected · {} known logical size · {unknown} sizes unknown",size(bytes)));
+                ui.label("Entire selected game folders, including local saves and mods inside them, will move to the system trash. Back up what you need and close games and launchers. Launcher records may need repair afterward. Space is recovered after emptying trash.");
+                ScrollArea::vertical().id_salt("batch-preview").max_height(230.).show(ui,|ui|{
+                    for (item,selected) in plan.removals.iter().zip(&mut self.batch_selected){
+                        ui.checkbox(selected,format!("{} · {}",item.title,item.source));
+                        ui.label(format!("Remove  {}",item.path.display()));
+                        ui.weak(format!("Retain  {}",item.keep.display()));
+                        ui.separator();
+                    }
+                    for issue in &plan.skipped{ui.weak(format!("Skipped — {issue}"));}
+                });
+                let ready=self.batch_ready.is_some_and(|time|std::time::Instant::now()>=time);
+                if !ready {ui.label("Confirmation becomes available after 3 seconds.");ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));}
+                if ui.add_enabled(ready&&selected>0,egui::Button::new("Move selected game folders to trash")).clicked(){
+                    let items=plan.removals.iter().zip(&self.batch_selected).filter(|(_,s)|**s).map(|(r,_)|r.clone()).collect();
+                    self.batch_control=games_rustodian::Control::default();
+                    let ctrl=self.batch_control.clone();
+                    self.batch_worker=Some(std::thread::spawn(move||batch::execute(items,&ctrl)));
+                }
+            }
+            if !self.batch_results.is_empty(){
+                let ok=self.batch_results.iter().filter(|(_,r)|r.is_ok()).count();
+                ui.strong(format!("{ok} folders moved to trash · {} failed",self.batch_results.len()-ok));
+                ScrollArea::vertical().id_salt("batch-results").max_height(180.).show(ui,|ui|{
+                    for (path,result) in &self.batch_results{
+                        ui.label(format!("{} — {}",path.display(),result.as_ref().map(|_|"Moved to trash".to_string()).unwrap_or_else(|e|e.clone())));
+                    }
+                });
+                ui.weak("Restore folders from the system trash before emptying it. Rescan after restoring.");
+            }
+            });
+            if self.batch_worker.is_none() && ui.button("Close").clicked(){ui.close();}
+        });
+        if response.should_close() && self.batch_worker.is_none() {
+            self.batch_open = false;
+            self.batch_plan = None;
+        }
+    }
+
+    pub(super) fn show(
+        &mut self,
+        ui: &mut Ui,
+        report: &mut DuplicateReport,
+        prefs: &mut Preferences,
+    ) {
         let offline = report.games().filter(|g| g.info.offline).count();
         ui.horizontal_wrapped(|ui| {
             ui.strong(format!(
@@ -99,6 +240,10 @@ impl View {
                     .hint_text("Game, drive or launcher"),
             );
         });
+        if ui.button("Batch cleanup…").clicked() {
+            self.batch_open = true;
+            self.batch_plan = None;
+        }
         if let Some(error) = &self.open_error {
             ui.colored_label(ui.visuals().warn_fg_color, error);
         }
@@ -221,6 +366,7 @@ impl View {
                 });
             }
         });
+        self.batch_dialog(ui, report, prefs);
     }
     fn row(&mut self, ui: &mut Ui, game: &Game, prefs: &mut Preferences, peers: &[Game]) {
         let path = game.path.display().to_string();

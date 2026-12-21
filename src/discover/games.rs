@@ -352,14 +352,14 @@ impl Libraries {
 // Count a physical installation once even if two launchers, mount points
 // or drive letters refer to it. Fall back to the existing path key on error.
 #[cfg(unix)]
-fn physical_id(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn physical_id(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let meta = checked_metadata(path).ok()?;
     Some((meta.dev(), meta.ino()))
 }
 
 #[cfg(windows)]
-fn physical_id(path: &Path) -> Option<(u64, u64)> {
+pub(crate) fn physical_id(path: &Path) -> Option<(u64, u64)> {
     use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
     use windows_sys::Win32::Storage::FileSystem::{
         BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,

@@ -8,6 +8,8 @@
 
 Games Rustodian is a free, open-source **Rust** app for Windows and Linux. Find duplicate game installs across drives and launchers, see where your disk space went, and review old installers, temporary files and caches. Scans run locally. You choose what to keep.
 
+**In development for the next release** — Reviewed batch duplicate cleanup with saved launcher preferences, folder dates, comparison highlights and matching fixes. The downloads above remain version 1.0.0.
+
 ## Get started
 
 | Download | Run the desktop app |

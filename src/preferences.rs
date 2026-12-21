@@ -12,6 +12,7 @@ use std::{
 #[derive(Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct Preferences {
+    pub batch: games_rustodian::batch::Rules,
     pub folders: Vec<PathBuf>,
     pub assigned: Vec<(String, PathBuf)>,
     pub rules: Rules,

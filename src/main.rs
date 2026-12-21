@@ -138,6 +138,9 @@ impl App {
         self.pending_save = false;
     }
     fn start(&mut self, files: Vec<Installer>) {
+        if self.game_view.busy() {
+            return;
+        }
         if self.worker.is_some() {
             return;
         }
@@ -615,7 +618,7 @@ impl App {
                     Tab::Settings => self.settings_panel(ui),
                     Tab::Storage => self.storage(ui),
                     Tab::Duplicates => {
-                        if let Some(games) = &self.games {
+                        if let Some(games) = &mut self.games {
                             self.game_view.show(ui, games, &mut self.settings);
                         }
                     }
@@ -829,6 +832,42 @@ mod tests {
         }
         fs::write(&path, "unknown").unwrap();
         assert_eq!(appearance::load(Some(&path)), System);
+    }
+
+    #[test]
+    fn batch_preview_and_cancel_never_modify_game_folders() {
+        let root = tempfile::tempdir().unwrap();
+        let a = root.path().join("A/Orbit");
+        let b = root.path().join("B/Orbit");
+        for path in [&a, &b] {
+            fs::create_dir_all(path).unwrap();
+            fs::write(path.join("game.exe"), b"game").unwrap();
+        }
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let mut app = App {
+            tab: Tab::Duplicates,
+            games: Some(games_rustodian::find_duplicates(
+                &[a.parent().unwrap().into(), b.parent().unwrap().into()],
+                false,
+            )),
+            ..Default::default()
+        };
+        frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, "Batch cleanup…");
+        click(&ctx, &mut app, "Generate preview");
+        let labels = frame(&ctx, &mut app, vec![]);
+        assert!(
+            labels
+                .iter()
+                .any(|(text, _)| text.contains("1 folders selected"))
+        );
+        assert!(app.game_view.confirming());
+        assert!(!app.game_view.busy());
+        click(&ctx, &mut app, "Close");
+        frame(&ctx, &mut app, vec![]);
+        assert!(!app.game_view.confirming());
+        assert!(a.join("game.exe").exists() && b.join("game.exe").exists());
     }
 
     #[test]

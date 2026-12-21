@@ -27,3 +27,4 @@ pub mod library;
 pub use discover::{clients::SOURCES, games::inventory};
 
 pub const RELEASE: &str = env!("CARGO_PKG_VERSION");
+pub mod batch;

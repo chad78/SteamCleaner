@@ -142,3 +142,83 @@ fn terminal_compares_installs_and_reports_editions_without_modifying_games() {
         assert_eq!(fs::read(path).unwrap(), b"sample");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn linux_batch_trash_preserves_game_folder_and_retained_copy() {
+    if std::env::var_os("RUSTODIAN_BATCH_TRASH_TEST").is_none() {
+        let root = tempdir().unwrap();
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "linux_batch_trash_preserves_game_folder_and_retained_copy",
+            ])
+            .env("RUSTODIAN_BATCH_TRASH_TEST", "1")
+            .env("XDG_DATA_HOME", root.path())
+            .env("HOME", root.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let root = tempdir().unwrap();
+    let a = root.path().join("A/Orbit");
+    let b = root.path().join("B/Orbit");
+    for folder in [&a, &b] {
+        fs::create_dir_all(folder.join("saves")).unwrap();
+        fs::write(folder.join("game.exe"), b"game").unwrap();
+        fs::write(folder.join("saves/slot.sav"), b"save").unwrap();
+    }
+    let report = games_rustodian::find_duplicates(
+        &[a.parent().unwrap().into(), b.parent().unwrap().into()],
+        false,
+    );
+    let plan = games_rustodian::batch::plan(
+        &report,
+        &games_rustodian::batch::Rules::default(),
+        &Default::default(),
+        &Default::default(),
+    );
+    assert_eq!(plan.removals.len(), 1);
+    assert_eq!(plan.removals[0].path, b);
+    plan.removals[0].recycle().unwrap();
+    assert!(a.join("game.exe").exists() && !b.exists());
+    let trash = std::path::PathBuf::from(std::env::var_os("XDG_DATA_HOME").unwrap()).join("Trash");
+    assert_eq!(
+        fs::read(trash.join("files/Orbit/saves/slot.sav")).unwrap(),
+        b"save"
+    );
+    assert!(
+        fs::read_to_string(trash.join("info/Orbit.trashinfo"))
+            .unwrap()
+            .contains("Path=")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Run on a disposable Windows runner with a Recycle Bin"]
+fn recycle_disposable_windows_game_folder() {
+    let root = tempdir().unwrap();
+    let a = root.path().join("A/Orbit");
+    let b = root.path().join("B/Orbit");
+    for folder in [&a, &b] {
+        fs::create_dir_all(folder.join("saves")).unwrap();
+        fs::write(folder.join("game.exe"), b"game").unwrap();
+        fs::write(folder.join("saves/slot.sav"), b"save").unwrap();
+    }
+    let report = games_rustodian::find_duplicates(
+        &[a.parent().unwrap().into(), b.parent().unwrap().into()],
+        false,
+    );
+    let plan = games_rustodian::batch::plan(
+        &report,
+        &games_rustodian::batch::Rules::default(),
+        &Default::default(),
+        &Default::default(),
+    );
+    assert_eq!(plan.removals.len(), 1);
+    assert_eq!(plan.removals[0].path, b);
+    plan.removals[0].recycle().unwrap();
+    assert!(a.join("game.exe").exists() && a.join("saves/slot.sav").exists() && !b.exists());
+}
