@@ -1,38 +1,34 @@
-# Steam Cleaner
+# Games Rustodian
 
-[![forthebadge](http://forthebadge.com/images/badges/built-by-developers.svg)](http://forthebadge.com)
-[![forthebadge](http://forthebadge.com/images/badges/built-with-swag.svg)](http://forthebadge.com)
-[![forthebadge](http://forthebadge.com/images/badges/built-with-love.svg)](http://forthebadge.com)
+**Reclaim your space. Keep your games.**
 
-![images](https://i.imgur.com/FqwAzBI.gif)
+Games Rustodian is an open-source PC game library maintenance project, evolving from Steam Cleaner toward a Rust-powered utility for discovering and auditing game installations across drives and storefronts.
 
-### What is it?
+## Project status
 
-Steam Cleaner is a tool that will remove large amounts of data left behind by Steam, Origin, Uplay and GoG. This tool can clear up gigabytes of data in a few seconds. There is no configuration needed, simply run it and it will detect all your installed games and then some.
+A Rust rewrite is in development. The public repository may still contain the original implementation. The following roadmap describes the project's direction rather than a guarantee of currently available features.
 
+## Roadmap
 
+- Discover game installations across multiple drives and launchers.
+- Identify potential duplicate installations, including copies installed through different storefronts.
+- Detect orphaned game directories and stale installation records.
+- Report storage usage and potential space savings.
+- Provide clear, user-controlled cleanup decisions.
+- Preserve game saves and distinguish separate editions from genuine duplicates.
 
-This software is under development 
+## Safety
 
-### How to install and run Steam Cleaner
+Review all proposed cleanup actions before removing files. Back up important saves and close affected game clients before modifying their installations.
 
-#### Install from Releases
+## Downloads and development
 
-- Download the latest build from: https://github.com/Codeusa/SteamCleaner/releases/latest
+See this repository's [releases](https://github.com/chad78/SteamCleaner/releases) for any published builds. Report problems or suggest improvements through [issues](https://github.com/chad78/SteamCleaner/issues).
 
-- Run it
+## Origins and license
 
+Games Rustodian is a modified project maintained by Chad Smith (chad78), originating from [Steam Cleaner](https://github.com/Codeusa/SteamCleaner) by Andrew Sampson and its contributors. The project was rebranded on December 21, 2026.
 
-### Contact
+The existing GNU General Public License version 3 is retained. See [LICENSE](LICENSE) for the full terms. Original copyright notices and attribution remain applicable.
 
-
-[![twitter](https://img.shields.io/twitter/follow/andrewmd5.svg?style=social)](https://twitter.com/andrewmd5)
-
-[Website](https://andrew.im)
-
-### Borderless Gaming
-
-Be sure to also check out [Borderless Gaming](http://store.steampowered.com/app/388080)
-
-[![forthebadge](http://forthebadge.com/images/badges/fuck-it-ship-it.svg)](http://forthebadge.com)
-[![forthebadge](http://forthebadge.com/images/badges/no-ragrets.svg)](http://forthebadge.com)
+Games Rustodian is an independent community project and is not affiliated with Steam or other game storefronts.
