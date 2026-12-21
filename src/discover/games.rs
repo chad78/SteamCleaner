@@ -472,7 +472,7 @@ fn title_key(title: &str) -> String {
     title
         .to_lowercase()
         .chars()
-        .filter(|c| c.is_alphanumeric())
+        .filter(|c| c.is_alphanumeric() || *c == '+')
         .collect()
 }
 
@@ -533,7 +533,7 @@ fn edition_key(title: &str) -> String {
             words.push(' ');
         }
         previous_lower = ch.is_lowercase() || ch.is_numeric();
-        if ch.is_alphanumeric() {
+        if ch.is_alphanumeric() || ch == '+' {
             words.extend(ch.to_lowercase());
         }
     }
@@ -871,6 +871,37 @@ mod tests {
             edition_key("Horizon 2: Remastered"),
             edition_key("Horizon 2")
         );
+    }
+
+    #[test]
+    fn plus_in_a_title_distinguishes_games_and_preserves_real_duplicate_matches() {
+        let root = tempdir().unwrap();
+        let mut libs = Libraries::default();
+        for (folder, title, id) in [
+            ("original", "PAC-MAN MUSEUM", "100"),
+            ("plus", "PAC-MAN MUSEUM+", "200"),
+            ("plus-copy", "Pac-Man Museum+", "200"),
+        ] {
+            let path = root.path().join(folder);
+            install(&path);
+            libs.add_game("Steam", path, Some(title), Some(id));
+        }
+        let report = libs.inventory();
+        assert_eq!(report.groups.len(), 1);
+        assert_eq!(report.groups[0].installs.len(), 2);
+        assert_eq!(report.groups[0].reason, "Same launcher ID");
+        assert!(
+            report.groups[0]
+                .installs
+                .iter()
+                .all(|g| g.id.as_deref() == Some("200"))
+        );
+        assert_eq!(report.unmatched.len(), 1);
+        assert_eq!(report.unmatched[0].title, "PAC-MAN MUSEUM");
+        assert_ne!(edition_key("Museum+"), edition_key("Museum"));
+        assert_ne!(edition_key("Museum++"), edition_key("Museum+"));
+        assert_eq!(edition_key("Museum+ Demo"), edition_key("Museum+"));
+        assert_eq!(title_key("Pac-Man Museum+"), title_key("PAC MAN MUSEUM +"));
     }
 
     #[test]
