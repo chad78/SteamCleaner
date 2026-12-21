@@ -401,7 +401,9 @@ fn looks_like_game(entries: &[PathBuf]) -> bool {
 
 fn game_folder(path: &Path) -> bool {
     let n = name(path).to_ascii_lowercase();
-    !n.starts_with('.')
+    // Amazon stores installation support files beside games in this reserved folder.
+    !n.trim_matches('_').eq_ignore_ascii_case("installdata")
+        && !n.starts_with('.')
         && !n.starts_with("proton ")
         && !n.starts_with("steamlinuxruntime")
         && !matches!(
@@ -788,6 +790,36 @@ mod tests {
         assert_eq!(results.groups.len(), 1);
         assert_eq!(results.groups[0].reason, "Possible match by folder name");
         assert_eq!(results.groups[0].title, "First Light");
+    }
+
+    #[test]
+    fn amazon_install_data_is_excluded_from_inventory_even_with_executables() {
+        let dir = tempdir().unwrap();
+        let mut libs = Libraries::default();
+        for drive in ["K", "M"] {
+            let root = dir.path().join(drive).join("Amazon Games/Library");
+            for folder in [
+                "__InstallData__",
+                "_InstallData_",
+                "___INSTALLDATA____",
+                "First Light",
+            ] {
+                install(&root.join(folder));
+            }
+            libs.add("Amazon Games", root);
+        }
+        let report = libs.inventory();
+        assert_eq!(report.examined, 2);
+        assert!(report.unmatched.is_empty());
+        assert_eq!(report.groups.len(), 1);
+        assert_eq!(report.groups[0].title, "First Light");
+        assert_eq!(report.groups[0].installs.len(), 2);
+        assert!(
+            report.groups[0]
+                .installs
+                .iter()
+                .all(|g| g.source == "Amazon Games")
+        );
     }
 
     #[test]
