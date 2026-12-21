@@ -162,7 +162,7 @@ impl View {
                     ui.label("No installations to show.");
                 }
                 for game in games {
-                    self.row(ui,game,prefs);
+                    self.row(ui,game,prefs, &[]);
                     ui.separator();
                 }
                 return;
@@ -202,7 +202,7 @@ impl View {
                         });
                         for game in &group.installs {
                             ui.separator();
-                            self.row(ui,game,prefs);
+                            self.row(ui,game,prefs, &group.installs);
                         }
                     });
             }
@@ -222,7 +222,7 @@ impl View {
             }
         });
     }
-    fn row(&mut self, ui: &mut Ui, game: &Game, prefs: &mut Preferences) {
+    fn row(&mut self, ui: &mut Ui, game: &Game, prefs: &mut Preferences, peers: &[Game]) {
         let path = game.path.display().to_string();
         let info = &game.info;
         let key = game_key(game);
@@ -305,6 +305,15 @@ impl View {
                 );
             }
         });
+        let hints = comparison_hints(game, peers);
+        if !hints.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                for (label, explanation) in hints {
+                    ui.colored_label(ui.visuals().hyperlink_color, RichText::new(label).strong())
+                        .on_hover_text(explanation);
+                }
+            });
+        }
         ui.weak(&path);
         ui.horizontal_wrapped(|ui|{
             if !info.offline && ui.small_button("Open containing folder").on_hover_text("Select this game folder in its parent directory").clicked(){
@@ -326,6 +335,53 @@ impl View {
             }
         });
     }
+}
+
+// Compare only known, connected values. Ties and identical values need no highlight.
+fn leads<T: Ord + Copy>(value: Option<T>, candidates: impl Iterator<Item = Option<T>>) -> bool {
+    let known: Vec<_> = candidates.flatten().collect();
+    value.is_some_and(|value| {
+        known.len() >= 2
+            && known.iter().all(|other| value >= *other)
+            && known.iter().any(|other| value > *other)
+    })
+}
+
+fn comparison_hints(game: &Game, peers: &[Game]) -> Vec<(&'static str, &'static str)> {
+    if game.info.offline {
+        return vec![];
+    }
+    let live = || peers.iter().filter(|g| !g.info.offline);
+    let mut hints = vec![];
+    if leads(
+        game.info.folder_created,
+        live().map(|g| g.info.folder_created),
+    ) {
+        hints.push(("Newest folder", "Newest known folder creation date among connected copies. A recent copy or restore can change this date."));
+    }
+    if leads(
+        game.info.folder_modified,
+        live().map(|g| g.info.folder_modified),
+    ) {
+        hints.push(("Most recently modified folder", "Latest known directory modification date among connected copies. This does not establish the game's update date."));
+    }
+    let measured = |g: &Game| if g.info.partial { None } else { g.info.bytes };
+    if leads(measured(game), live().map(measured)) {
+        hints.push(("Largest measured copy", "Largest complete measured folder size among connected copies. Extra languages, DLC or mods can increase size."));
+    }
+    // Steam build IDs are ordered within the same app, never across stores or editions.
+    if game.source == "Steam" && game.id.is_some() {
+        let build = |g: &Game| g.info.version.as_deref()?.parse::<u128>().ok();
+        if leads(
+            build(game),
+            live()
+                .filter(|g| g.source == "Steam" && g.id == game.id)
+                .map(build),
+        ) {
+            hints.push(("Highest Steam build", "Highest numeric Steam build ID among connected copies with the same app ID. Branches can differ, so check your preferred branch and content."));
+        }
+    }
+    hints
 }
 
 // A Steam uninstall link refers to an app ID, never a particular directory.
@@ -385,6 +441,43 @@ pub(super) fn open_folder(path: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comparison_hints_handle_ties_missing_values_and_incomparable_builds() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["a", "b"] {
+            let folder = root.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("game.exe"), b"game").unwrap();
+        }
+        let mut report = games_rustodian::find_duplicates(&[root.path().into()], false);
+        let mut games = std::mem::take(&mut report.unmatched);
+        for (i, g) in games.iter_mut().enumerate() {
+            g.source = "Steam";
+            g.id = Some("100".into());
+            g.info.folder_created = Some(i as i64);
+            g.info.folder_modified = Some(i as i64);
+            g.info.bytes = Some(i as u64 + 1);
+            g.info.version = Some(if i == 0 { "9" } else { "10" }.into());
+        }
+        assert!(comparison_hints(&games[0], &games).is_empty());
+        assert_eq!(comparison_hints(&games[1], &games).len(), 4);
+        games[0].info.folder_created = games[1].info.folder_created;
+        games[0].info.folder_modified = None;
+        games[1].info.partial = true;
+        games[0].source = "GOG Galaxy";
+        assert!(comparison_hints(&games[1], &games).is_empty());
+        games[0].source = "Steam";
+        games[0].id = Some("200".into());
+        assert!(comparison_hints(&games[1], &games).is_empty());
+        games[0].id = Some("100".into());
+        games[0].info.version = Some("unknown".into());
+        assert!(comparison_hints(&games[1], &games).is_empty());
+        games[0].info.version = Some("9".into());
+        games[0].info.offline = true;
+        assert!(comparison_hints(&games[1], &games).is_empty());
+        assert!(comparison_hints(&games[0], &games).is_empty());
+    }
 
     #[test]
     fn launcher_filters_cover_mixed_installations_and_unknowns() {
