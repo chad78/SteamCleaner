@@ -13,7 +13,7 @@ Games Rustodian is a free, open-source **Rust** app for Windows and Linux. Find 
 | Download | Run the desktop app |
 | --- | --- |
 | [Windows x64 ZIP](https://github.com/chad78/SteamCleaner/releases/download/1.0.0/Games-Rustodian-1.0.0-Windows-x64.zip) | Extract the ZIP and open `games-rustodian.exe`. The executable is unsigned, so Windows may show an unknown publisher warning. |
-| [Linux x64 tar.gz](https://github.com/chad78/SteamCleaner/releases/download/1.0.0/Games-Rustodian-1.0.0-Linux-x64.tar.gz) | Extract the archive, open the `GamesRustodian` directory and run `./games-rustodian`. See [Linux requirements](GUIDE.md#build-and-test). |
+| [Linux x64 tar.gz](https://github.com/chad78/SteamCleaner/releases/download/1.0.0/Games-Rustodian-1.0.0-Linux-x64.tar.gz) | Requires glibc 2.39 or newer (for example, Ubuntu 24.04 or Debian 13). Extract the archive, open the `GamesRustodian` directory and run `./games-rustodian`. See [Linux requirements](GUIDE.md#build-and-test). |
 
 Both packages include the desktop app, the read-only `rustodian-scan` command, the guide and the license. You don’t need a Rust toolchain to run them.
 

@@ -114,7 +114,7 @@ The default output lists tab-separated bytes, launcher, prerequisite and full pa
 
 ## Build and test
 
-Use stable Rust with Cargo (edition 2024, Rust 1.95 or newer). The Windows MSVC target needs Visual Studio C++ build tools and the Windows SDK. Linux desktop builds use X11 or Wayland, OpenGL and a file chooser portal. Linux cleanup requires GIO (`libglib2.0-bin` on Debian or Ubuntu). Selection uses `gdbus` with the desktop FileManager1 service. Linux folder navigation requires a working system opener such as `xdg-open`.
+Use stable Rust with Cargo (edition 2024, Rust 1.95 or newer). The Windows MSVC target needs Visual Studio C++ build tools and the Windows SDK. The Linux x64 download requires glibc 2.39 or newer. If your distribution uses an older glibc, try building from source on that machine. Linux desktop builds use X11 or Wayland, OpenGL and a file chooser portal. Linux cleanup requires GIO (`libglib2.0-bin` on Debian or Ubuntu). Selection uses `gdbus` with the desktop FileManager1 service. Linux folder navigation requires a working system opener such as `xdg-open`.
 
 ```sh
 cargo fmt --check
