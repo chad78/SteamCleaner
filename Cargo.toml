@@ -1,0 +1,46 @@
+[package]
+name = "games-rustodian"
+default-run = "games-rustodian"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.95"
+license = "GPL-3.0-only"
+repository = "https://github.com/chad78/SteamCleaner"
+description = "Games Rustodian compares game installations, maps storage use and helps review PC cleanup candidates on Windows and Linux."
+
+[features]
+default = ["desktop"]
+desktop = ["dep:eframe", "dep:rfd", "dep:image", "dep:open"]
+
+[[bin]]
+name = "games-rustodian"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+semver = "1"
+sysinfo = { version = "0.40", default-features = false, features = ["disk", "system"] }
+sha2 = "0.10"
+image = { version="0.25", default-features = false, features=["png","jpeg"], optional=true }
+open = { version="5", optional=true }
+eframe = { optional = true, version = "0.38", default-features = false, features = ["default_fonts", "glow", "x11", "wayland", "clipboard"] }
+serde_json = "1"
+keyvalues-parser = "0.2.4"
+rfd = { version = "0.18", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+prost = "0.14"
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem", "Win32_System_WindowsProgramming"] }
+winreg = "0.56"
+windows = { version = "0.101", features = ["Win32_System_Com", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
+
+[dev-dependencies]
+prost = "0.14"
+tempfile = "3"
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+strip = true

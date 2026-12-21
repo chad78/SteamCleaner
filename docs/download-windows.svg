@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="300" height="68" viewBox="0 0 300 68">
+  <title>Download for Windows</title>
+  <rect x="1" y="1" width="298" height="66" rx="11" fill="#087467"/>
+  <path d="M34 19v20m-9-9 9 9 9-9M21 41v7h26v-7" fill="none" stroke="#fff" stroke-linecap="round" stroke-linejoin="round" stroke-width="3.2"/>
+  <g font-family="DejaVu Sans" fill="#fff">
+    <text x="64" y="31" font-size="17" font-weight="bold">Download for Windows</text>
+    <text x="65" y="51" font-size="13" letter-spacing=".6">64-bit  •  ZIP</text>
+  </g>
+</svg>
