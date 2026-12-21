@@ -851,7 +851,34 @@ mod tests {
         frame(&ctx, &mut app, vec![]);
         click(&ctx, &mut app, "Duplicate games");
         click(&ctx, &mut app, "Related editions");
-        let labels = frame(&ctx, &mut app, vec![]);
+        let mut labels = frame(&ctx, &mut app, vec![]);
+        assert!(
+            labels
+                .iter()
+                .any(|(text, _)| text.starts_with("Folder created"))
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|(text, _)| text.starts_with("Folder modified"))
+        );
+        // Additional installation details can put the next game below a short viewport.
+        for _ in 0..6 {
+            labels.extend(frame(
+                &ctx,
+                &mut app,
+                vec![
+                    Event::PointerMoved(Pos2::new(400., 350.)),
+                    Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Wheel,
+                        delta: egui::vec2(0., -100.),
+                        modifiers: Default::default(),
+                    },
+                ],
+            ));
+        }
         assert!(labels.iter().any(|(text, _)| text == "Orbit Demo"));
         assert!(
             !labels

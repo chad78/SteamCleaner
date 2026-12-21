@@ -31,6 +31,8 @@ pub struct Info {
     pub locales: Vec<String>,
     pub version: Option<String>,
     pub last_played: Option<u64>,
+    pub folder_created: Option<i64>,
+    pub folder_modified: Option<i64>,
     pub bytes: Option<u64>,
     pub partial: bool,
     pub saves: bool,
@@ -47,6 +49,26 @@ pub struct Info {
     pub cover: Option<PathBuf>,
     #[serde(skip)]
     pub fingerprint: Option<[u8; 32]>,
+}
+
+/// Exact filesystem timestamps shown in UTC, including dates before the Unix epoch.
+pub fn format_timestamp(timestamp: Option<i64>) -> Option<String> {
+    chrono::DateTime::from_timestamp(timestamp?, 0)
+        .map(|date| date.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+}
+
+impl Info {
+    pub(crate) fn from_folder(path: &Path) -> Self {
+        let Ok(meta) = checked_metadata(path) else {
+            return Self::default();
+        };
+        let stamp = |time: SystemTime| chrono::DateTime::<chrono::Utc>::from(time).timestamp();
+        Self {
+            folder_created: meta.created().ok().map(stamp),
+            folder_modified: meta.modified().ok().map(stamp),
+            ..Self::default()
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -411,6 +433,48 @@ fn measure(root: &Path, info: &mut Info, deep: bool, hash: bool, ctrl: &Control)
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folder_dates_match_metadata_and_survive_saved_snapshots() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Game Jolt Games/Orbit");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("play.exe"), b"game").unwrap();
+        let modified = fs::metadata(&folder)
+            .unwrap()
+            .modified()
+            .ok()
+            .map(|time| chrono::DateTime::<chrono::Utc>::from(time).timestamp());
+        let report = crate::find_duplicates(&[folder.parent().unwrap().into()], false);
+        let info = &report.unmatched[0].info;
+        assert_eq!(info.folder_modified, modified);
+        let created = fs::metadata(&folder)
+            .unwrap()
+            .created()
+            .ok()
+            .map(|time| chrono::DateTime::<chrono::Utc>::from(time).timestamp());
+        assert_eq!(info.folder_created, created);
+        let restored: Info = serde_json::from_slice(&serde_json::to_vec(info).unwrap()).unwrap();
+        assert_eq!(restored.folder_created, info.folder_created);
+        assert_eq!(restored.folder_modified, info.folder_modified);
+        let old: Info = serde_json::from_str("{}").unwrap();
+        assert!(old.folder_created.is_none() && old.folder_modified.is_none());
+        assert!(
+            Info::from_folder(&root.path().join("absent"))
+                .folder_created
+                .is_none()
+        );
+        assert_eq!(
+            format_timestamp(Some(946684800)).as_deref(),
+            Some("2000-01-01 00:00:00 UTC")
+        );
+        assert_eq!(
+            format_timestamp(Some(-1)).as_deref(),
+            Some("1969-12-31 23:59:59 UTC")
+        );
+        assert_eq!(format_timestamp(None), None);
+        assert_eq!(format_timestamp(Some(i64::MAX)), None);
+    }
+
     #[test]
     fn remembers_distinct_volumes_at_same_path_and_replaces_on_return() {
         let root = tempfile::tempdir().unwrap();

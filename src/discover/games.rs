@@ -338,7 +338,7 @@ impl Libraries {
                     steam_target: label.steam_target,
                     version: label.version,
                     last_played: label.last_played,
-                    ..Default::default()
+                    ..crate::library::Info::from_folder(path)
                 },
                 folder_title: label.name.is_none(),
                 evidence,

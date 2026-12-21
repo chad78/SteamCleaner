@@ -293,6 +293,18 @@ impl View {
                 ui.colored_label(ui.visuals().warn_fg_color, "Possible mods");
             }
         });
+        ui.horizontal_wrapped(|ui| {
+            for (label, timestamp) in [
+                ("Folder created", info.folder_created),
+                ("Folder modified", info.folder_modified),
+            ] {
+                let date = games_rustodian::library::format_timestamp(timestamp)
+                    .unwrap_or_else(|| "Unknown".into());
+                ui.small(format!("{label} · {date}")).on_hover_text(
+                    "Filesystem folder dates, recorded at scan time. Copying or restoring can change them. Folder modification is not the game's last update date. Offline entries show the last recorded dates.",
+                );
+            }
+        });
         ui.weak(&path);
         ui.horizontal_wrapped(|ui|{
             if !info.offline && ui.small_button("Open containing folder").on_hover_text("Select this game folder in its parent directory").clicked(){

@@ -29,6 +29,8 @@ impl App {
                 f.path().display().to_string(),
                 String::new(),
                 String::new(),
+                String::new(),
+                String::new(),
             ]);
         }
         for item in &self.review_only {
@@ -38,6 +40,8 @@ impl App {
                 item.bytes.to_string(),
                 item.path.display().to_string(),
                 item.note.clone(),
+                String::new(),
+                String::new(),
                 String::new(),
             ]);
         }
@@ -54,10 +58,21 @@ impl App {
                         game.evidence.unwrap_or("Unknown").to_owned()
                     },
                     game.id.clone().unwrap_or_default(),
+                    library::format_timestamp(game.info.folder_created).unwrap_or_default(),
+                    library::format_timestamp(game.info.folder_modified).unwrap_or_default(),
                 ]);
             }
         }
-        let headers = ["source", "title", "bytes", "path", "evidence", "id"];
+        let headers = [
+            "source",
+            "title",
+            "bytes",
+            "path",
+            "evidence",
+            "id",
+            "folder_created_utc",
+            "folder_modified_utc",
+        ];
         let data = if path
             .extension()
             .is_some_and(|e| e.eq_ignore_ascii_case("json"))
