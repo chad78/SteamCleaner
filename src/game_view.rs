@@ -1,5 +1,10 @@
+use crate::preferences::Preferences;
 use eframe::egui::{self, Frame, RichText, ScrollArea, Ui};
-use steam_cleaner::{DuplicateReport, Game, GameGroup};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
+use steam_cleaner::{DuplicateReport, Game, GameGroup, library::days, size};
 
 #[derive(Default, PartialEq, Clone, Copy)]
 enum Scope {
@@ -51,11 +56,30 @@ pub(super) struct View {
     scope: Scope,
     query: String,
     open_error: Option<String>,
+    covers: HashMap<PathBuf, Option<egui::TextureHandle>>,
+    pending: Option<(u32, String, PathBuf)>,
 }
 
 impl View {
-    pub(super) fn show(&mut self, ui: &mut Ui, report: &DuplicateReport) {
-        ui.horizontal(|ui| {
+    pub(super) fn confirming(&self) -> bool {
+        self.pending.is_some()
+    }
+    pub(super) fn show(&mut self, ui: &mut Ui, report: &DuplicateReport, prefs: &mut Preferences) {
+        let offline = report.games().filter(|g| g.info.offline).count();
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!(
+                "{} {} · {} connected · {offline} offline",
+                report.groups.len(),
+                if report.groups.len() == 1 {
+                    "group"
+                } else {
+                    "groups"
+                },
+                report.examined
+            ));
+            ui.weak("Use All games to compare sequels.");
+        });
+        ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.mode, Mode::Matches, "All matches");
             ui.selectable_value(&mut self.mode, Mode::Editions, "Related editions");
             ui.selectable_value(&mut self.mode, Mode::Inventory, "All games");
@@ -71,12 +95,29 @@ impl View {
             }
             ui.add(
                 egui::TextEdit::singleline(&mut self.query)
-                    .desired_width((ui.available_width() - 18.).max(112.))
+                    .desired_width((ui.available_width() - 40.).clamp(98., 340.))
                     .hint_text("Game, drive or launcher"),
             );
         });
         if let Some(error) = &self.open_error {
             ui.colored_label(ui.visuals().warn_fg_color, error);
+        }
+        if let Some((id, title, path)) = self.pending.clone() {
+            let response=egui::Modal::new(egui::Id::unique("uninstall")).show(ui.ctx(),|ui|{
+                ui.set_max_width(470.);
+                ui.heading(format!("Open Steam uninstall for {title}?"));
+                ui.label(format!("Steam receives app ID {id}. Steam chooses the installation. Check the folder in Steam and back up saves and mods first."));
+                ui.label(path.display().to_string());
+                ui.horizontal(|ui|{
+                    if ui.button("Cancel").clicked(){ui.close()}
+                    if ui.button("Continue to Steam").clicked(){
+                        self.open_error=steam_uninstall(id,&path).err();ui.close();
+                    }
+                });
+            });
+            if response.should_close() {
+                self.pending = None
+            }
         }
         let query = self.query.trim().to_lowercase();
         let matches = |game: &Game| {
@@ -121,7 +162,7 @@ impl View {
                     ui.label("No installations to show.");
                 }
                 for game in games {
-                    game_row(ui, game, &mut self.open_error);
+                    self.row(ui,game,prefs);
                     ui.separator();
                 }
                 return;
@@ -134,6 +175,9 @@ impl View {
                 if !self.scope.matches(group) || !group.installs.iter().any(matches) {
                     continue;
                 }
+                let mut keys=group.installs.iter().map(game_key).collect::<Vec<_>>();
+                keys.sort();
+                if prefs.hidden.contains(&keys){continue}
                 shown += 1;
                 Frame::NONE
                     .fill(ui.visuals().window_fill)
@@ -144,10 +188,21 @@ impl View {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(&group.title).strong().size(18.));
                             ui.colored_label(ui.visuals().hyperlink_color, group.reason);
+                            if ui.small_button("Ignore match").on_hover_text("Hide this combination until reset in Settings").clicked(){prefs.hidden.insert(keys);}
+                        });
+                        ui.horizontal_wrapped(|ui|{
+                            let kept=group.installs.iter().any(|g|prefs.keep.contains(&game_key(g))&&!g.info.offline);
+                            if kept && group.installs.iter().filter(|g|!g.info.offline).all(|g|g.info.bytes.is_some()&&!g.info.partial){
+                                let other=group.installs.iter().filter(|g|!g.info.offline&&!prefs.keep.contains(&game_key(g))).filter_map(|g|g.info.bytes).fold(0u64,u64::saturating_add);
+                                ui.label(format!("Other connected copies · up to {} if removed",size(other))).on_hover_text("Folder sizes only. Check for shared data and different editions.");
+                            }
+                            if let Some(first)=group.installs[0].info.fingerprint && group.installs.iter().all(|g|g.info.fingerprint.is_some()){
+                                ui.label(if group.installs.iter().all(|g|g.info.fingerprint==Some(first)){"Same file paths and content"}else{"File contents or paths differ"});
+                            }
                         });
                         for game in &group.installs {
                             ui.separator();
-                            game_row(ui, game, &mut self.open_error);
+                            self.row(ui,game,prefs);
                         }
                     });
             }
@@ -167,47 +222,152 @@ impl View {
             }
         });
     }
+    fn row(&mut self, ui: &mut Ui, game: &Game, prefs: &mut Preferences) {
+        let path = game.path.display().to_string();
+        let info = &game.info;
+        let key = game_key(game);
+        ui.horizontal_wrapped(|ui| {
+            if prefs.library.covers
+                && let Some(p) = &info.cover
+                && self.covers.len() < 256
+            {
+                let texture = self
+                    .covers
+                    .entry(p.clone())
+                    .or_insert_with(|| load_cover(ui, p));
+                if let Some(tex) = texture {
+                    ui.image((tex.id(), egui::vec2(32., 46.)));
+                }
+            }
+            ui.strong(&game.title);
+            ui.colored_label(ui.visuals().hyperlink_color, game.source);
+            if let Some(bytes) = info.bytes {
+                ui.strong(format!(
+                    "{}{}",
+                    if info.partial { "≥ " } else { "" },
+                    size(bytes)
+                ));
+            }
+            if let Some(id) = &game.id {
+                ui.weak(format!("ID {id}"));
+            }
+            if let Some(build) = &info.version {
+                ui.weak(format!("Build {build}"));
+            }
+            if game.folder_title {
+                ui.weak("Folder name");
+            }
+            if info.offline {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    format!("Offline · seen {} days ago", days(info.last_seen)),
+                );
+            } else if let Some(label) = game.evidence {
+                ui.label(label)
+                    .on_hover_text("Records may be stale. Verify in the launcher.");
+            } else {
+                ui.weak("Launcher status unknown");
+            }
+            if info.running {
+                ui.colored_label(ui.visuals().warn_fg_color, "Running at scan");
+            } else if info.observed > 0 {
+                ui.label(format!("Seen running {} days ago", days(info.observed)));
+            }
+            if let Some(t) = info.last_played {
+                ui.label(if t == 0 {
+                    "No play recorded".into()
+                } else {
+                    format!("Played {} days ago", days(t))
+                });
+            }
+            if !info.locales.is_empty() {
+                ui.weak(format!("Possible languages · {}", info.locales.join(", ")))
+                    .on_hover_text(
+                        "Check language options in the launcher before changing installed content.",
+                    );
+            }
+            if info.saves {
+                ui.colored_label(ui.visuals().warn_fg_color, "Possible local saves");
+            }
+            if info.mods {
+                ui.colored_label(ui.visuals().warn_fg_color, "Possible mods");
+            }
+        });
+        ui.weak(&path);
+        ui.horizontal_wrapped(|ui|{
+            if !info.offline && ui.small_button("Open containing folder").on_hover_text("Select this game folder in its parent directory").clicked(){
+                self.open_error=crate::reveal::containing_folder(&game.path).err().map(|e|format!("Could not reveal {path} — {e}"));
+            }
+            if !info.offline && ui.small_button("Open folder").clicked(){
+                self.open_error=open_folder(&game.path).err().map(|e|format!("Could not open {path} — {e}"));
+            }
+            if ui.small_button("Copy path").clicked(){ui.ctx().copy_text(path)}
+            let mut keep=prefs.keep.contains(&key);
+            if ui.checkbox(&mut keep,"Keep").on_hover_text("Mark a preferred copy. This only affects estimates and the uninstall shortcut.").changed(){
+                if keep{prefs.keep.insert(key);}else{prefs.keep.remove(&key);}
+            }
+            if !info.offline && game.source=="Steam" && let Some(id)=game.id.as_deref().and_then(|id|id.parse::<u32>().ok()){
+                if ui.small_button("View in Steam").clicked(){self.open_error=open::that_detached(format!("steam://nav/games/details/{id}")).err().map(|e|e.to_string());}
+                if !keep&&!info.running&&info.steam_target&&ui.small_button("Uninstall via Steam…").clicked(){
+                    self.pending=Some((id,game.title.clone(),game.path.clone()))
+                }
+            }
+        });
+    }
 }
 
-fn game_row(ui: &mut Ui, game: &Game, open_error: &mut Option<String>) {
-    let path = game.path.display().to_string();
-    ui.horizontal_wrapped(|ui| {
-        ui.label(RichText::new(&game.title).strong());
-        ui.colored_label(ui.visuals().hyperlink_color, game.source);
-        if let Some(id) = &game.id {
-            ui.colored_label(ui.visuals().weak_text_color(), format!("ID {id}"));
-        }
-        if game.folder_title {
-            ui.colored_label(ui.visuals().weak_text_color(), "Folder name");
-        }
-        if let Some(evidence) = game.evidence {
-            ui.label(evidence).on_hover_text("Local records can be stale or ambiguous. Verify in the launcher before removing a copy.");
-        } else {
-            ui.label("Launcher status unknown").on_hover_text("No launcher registration could be established for this folder.");
-        }
-        if ui.small_button("Open folder").clicked() {
-            *open_error = open_folder(&game.path).err().map(|e| format!("Could not open {} — {e}", game.path.display()));
-        }
-        if ui.small_button("Copy path").clicked() {
-            ui.ctx().copy_text(path.clone());
-        }
-    });
-    ui.colored_label(ui.visuals().weak_text_color(), path);
+// A Steam uninstall link refers to an app ID, never a particular directory.
+// Re-read the automatic library list after confirmation in case a drive changed.
+fn steam_uninstall(id: u32, path: &Path) -> Result<(), String> {
+    let app_id = id.to_string();
+    let inventory = steam_cleaner::find_duplicates(&[], true);
+    if !inventory.games().any(|game| {
+        game.info.steam_target && game.path == path && game.id.as_ref() == Some(&app_id)
+    }) {
+        return Err("Steam registration changed. Rescan before continuing.".into());
+    }
+    if steam_cleaner::library::processes()?
+        .iter()
+        .any(|p| p.starts_with(steam_cleaner::path_key(path)))
+    {
+        return Err("Close the running game before uninstalling.".into());
+    }
+    open::that_detached(format!("steam://uninstall/{id}")).map_err(|e| e.to_string())
 }
 
-fn open_folder(path: &std::path::Path) -> std::io::Result<()> {
-    if !path.is_dir() {
+fn game_key(g: &Game) -> String {
+    if g.info.key.is_empty() {
+        g.path.display().to_string()
+    } else {
+        g.info.key.clone()
+    }
+}
+fn load_cover(ui: &Ui, path: &Path) -> Option<egui::TextureHandle> {
+    let mut reader = image::ImageReader::open(path).ok()?;
+    let mut limit = image::Limits::default();
+    limit.max_image_width = Some(2400);
+    limit.max_image_height = Some(3200);
+    limit.max_alloc = Some(32 * 1024 * 1024);
+    reader.limits(limit);
+    let img = reader.decode().ok()?.thumbnail(96, 144).into_rgba8();
+    let color = egui::ColorImage::from_rgba_unmultiplied(
+        [img.width() as usize, img.height() as usize],
+        img.as_raw(),
+    );
+    Some(ui.ctx().load_texture(
+        path.display().to_string(),
+        color,
+        egui::TextureOptions::LINEAR,
+    ))
+}
+pub(super) fn open_folder(path: &Path) -> std::io::Result<()> {
+    if !steam_cleaner::checked_metadata(path).is_ok_and(|m| m.is_dir()) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotFound,
             "Folder is unavailable",
         ));
     }
-    #[cfg(windows)]
-    let mut command = std::process::Command::new("explorer.exe");
-    #[cfg(not(windows))]
-    let mut command = std::process::Command::new("xdg-open");
-    command.arg(path).spawn()?;
-    Ok(())
+    open::that_detached(path)
 }
 
 #[cfg(test)]
@@ -235,6 +395,7 @@ mod tests {
                 id: None,
                 folder_title: false,
                 evidence: None,
+                info: Default::default(),
             });
             assert!(Scope::All.matches(&group));
             assert_eq!(Scope::Same.matches(&group), same);

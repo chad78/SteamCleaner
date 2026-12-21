@@ -14,6 +14,7 @@ pub struct Game {
     pub id: Option<String>,
     pub path: PathBuf,
     pub folder_title: bool,
+    pub info: crate::library::Info,
     /// Evidence from local launcher data, which may be stale or ambiguous.
     pub evidence: Option<&'static str>,
 }
@@ -40,6 +41,9 @@ pub(super) struct Label {
     name: Option<String>,
     id: Option<String>,
     evidence: Option<&'static str>,
+    steam_target: bool,
+    version: Option<String>,
+    last_played: Option<u64>,
 }
 
 impl Label {
@@ -55,21 +59,56 @@ impl Label {
             name: clean(name),
             id: clean(id),
             evidence: None,
+            steam_target: false,
+            version: None,
+            last_played: None,
         }
     }
 }
 
 pub fn find_duplicates(manual: &[PathBuf], automatic: bool) -> DuplicateReport {
-    let libs = Libraries::discover(manual, automatic);
-    #[cfg(windows)]
-    let mut libs = libs;
+    inventory(manual, automatic, &[], &crate::Control::default())
+}
+pub fn inventory(
+    manual: &[PathBuf],
+    automatic: bool,
+    assigned: &[(String, PathBuf)],
+    control: &crate::Control,
+) -> DuplicateReport {
+    let mut libs = Libraries::discover(manual, automatic);
+    for (name, dir) in assigned {
+        let source = super::clients::source(name);
+        if source == "Playnite"
+            && dir
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+        {
+            libs.playnite(dir);
+            continue;
+        }
+        if source == "Steam" && checked_metadata(&dir.join("steamapps")).is_ok_and(|m| m.is_dir()) {
+            // Already discovered through the ordinary library parser.
+            libs.steam(dir);
+            continue;
+        }
+        if let Some((label, _)) = libs
+            .roots
+            .iter_mut()
+            .find(|(_, root)| path_key(root) == path_key(dir))
+        {
+            *label = source
+        } else {
+            libs.add(source, dir.clone())
+        }
+    }
+
     #[cfg(windows)]
     if automatic {
         for drive in super::windows::local_drives() {
             libs.drive_libraries(&drive);
         }
     }
-    libs.inventory()
+    libs.collect_games(control)
 }
 
 impl Libraries {
@@ -86,6 +125,15 @@ impl Libraries {
             self.add("Steam", drive.join(base).join("steamapps/common"));
         }
         for (source, base) in [
+            ("Game Jolt", "gamejolt-games"),
+            ("Game Jolt", "game-jolt-games"),
+            ("Game Jolt", "GameJolt Games"),
+            ("Game Jolt", "Game Jolt Games"),
+            ("itch.io", "itch/apps"),
+            ("Xbox / Game Pass", "XboxGames"),
+            ("Riot Games", "Riot Games"),
+            ("Amazon Games", "Amazon Games/Library"),
+            ("Heroic", "Games/Heroic"),
             ("Epic Games", "Epic Games"),
             ("Epic Games", "EpicGames"),
             ("EA / Origin", "EA Games"),
@@ -99,26 +147,30 @@ impl Libraries {
         }
     }
 
-    fn inventory(mut self) -> DuplicateReport {
+    #[cfg(test)]
+    fn inventory(self) -> DuplicateReport {
+        self.collect_games(&crate::Control::default())
+    }
+    fn collect_games(mut self, control: &crate::Control) -> DuplicateReport {
         let mut found = BTreeMap::new();
         let roots = std::mem::take(&mut self.roots);
         for (source, path) in &roots {
+            if !control.visit(path) {
+                break;
+            }
             if let Some(label) = self.games.get(&path_key(path)).cloned() {
                 self.record(&mut found, path, label);
                 continue;
             }
             let entries = self.entries(path);
-            if *source == "Custom" && looks_like_game(&entries) {
+            if (*source == "Custom" || matches!(*source, "Game Jolt" | "itch.io" | "Standalone"))
+                && looks_like_game(&entries)
+            {
                 self.record(&mut found, path, Label::new(source, None, None));
                 continue;
             }
             let source = if *source == "Custom" {
-                match name(path).to_ascii_lowercase().as_str() {
-                    "gog games" => "GOG Galaxy",
-                    "epic games" | "epicgames" => "Epic Games",
-                    "ea games" | "origin games" => "EA / Origin",
-                    _ => "Custom",
-                }
+                super::clients::guess(path)
             } else {
                 *source
             };
@@ -136,7 +188,30 @@ impl Libraries {
                     };
                     if let Some((dir, label)) = steam_game(&bytes) {
                         let mut label = label;
-                        label.evidence = Some(if self.steam_libraries.contains(&path_key(path)) {
+                        if !label
+                            .id
+                            .as_ref()
+                            .is_some_and(|id| file == format!("appmanifest_{id}.acf"))
+                        {
+                            self.warn(&acf, "App ID and manifest name disagree");
+                            continue;
+                        }
+                        let listed = label.id.as_ref().and_then(|id| self.steam_apps.get(id));
+                        label.steam_target = listed.is_some_and(|roots| {
+                            roots.len() == 1 && roots.contains(&path_key(path))
+                        }) && label
+                            .id
+                            .as_ref()
+                            .is_some_and(|id| self.trusted_apps.contains_key(id));
+                        label.evidence = Some(if let Some(roots) = listed {
+                            if roots.len() > 1 {
+                                "Multiple Steam records"
+                            } else if roots.contains(&path_key(path)) {
+                                "Steam lists this copy"
+                            } else {
+                                "Steam lists another library"
+                            }
+                        } else if self.steam_libraries.contains(&path_key(path)) {
                             "Steam library and manifest"
                         } else {
                             "Steam manifest only"
@@ -148,6 +223,9 @@ impl Libraries {
                 }
             }
             for child in entries {
+                if !control.proceed() {
+                    break;
+                }
                 if !game_folder(&child)
                     || !fs::symlink_metadata(&child).is_ok_and(|m| m.is_dir() && !is_link(&m))
                 {
@@ -208,6 +286,18 @@ impl Libraries {
         if entries.is_empty() {
             return;
         }
+        if label.source == "Custom" {
+            if entries.iter().any(|p| p.ends_with(".itch")) {
+                label.source = "itch.io"
+            } else if entries
+                .iter()
+                .any(|p| p.ends_with(".gamejolt") || p.ends_with(".game-jolt"))
+            {
+                label.source = "Game Jolt"
+            } else if entries.iter().any(|p| p.ends_with("MicrosoftGame.config")) {
+                label.source = "Microsoft Store"
+            }
+        }
         if label.source == "Custom" || label.source == "GOG Galaxy" {
             // A moved GOG installation can still identify itself offline.
             for file in &entries {
@@ -218,6 +308,7 @@ impl Libraries {
                     && let Some(title) = json["name"].as_str()
                 {
                     label = Label::new("GOG Galaxy", Some(title), json["gameId"].as_str());
+                    label.version = json["buildId"].as_str().map(String::from);
                     break;
                 }
             }
@@ -243,6 +334,12 @@ impl Libraries {
             Game {
                 source: label.source,
                 id: label.id,
+                info: crate::library::Info {
+                    steam_target: label.steam_target,
+                    version: label.version,
+                    last_played: label.last_played,
+                    ..Default::default()
+                },
                 folder_title: label.name.is_none(),
                 evidence,
                 title: label.name.unwrap_or_else(|| name(path)),
@@ -293,8 +390,10 @@ fn name(path: &Path) -> String {
 fn looks_like_game(entries: &[PathBuf]) -> bool {
     entries.iter().any(|path| {
         let file = name(path).to_ascii_lowercase();
-        file == ".egstore"
-            || file.ends_with(".exe")
+        matches!(
+            file.as_str(),
+            ".itch" | ".gamejolt" | ".game-jolt" | "microsoftgame.config" | ".egstore"
+        ) || file.ends_with(".exe")
             || file.ends_with(".x86_64")
             || (file.starts_with("goggame-") && file.ends_with(".info"))
     })
@@ -307,7 +406,9 @@ fn game_folder(path: &Path) -> bool {
         && !n.starts_with("steamlinuxruntime")
         && !matches!(
             n.as_str(),
-            "steamworks shared"
+            "riot client"
+                | "social club"
+                | "steamworks shared"
                 | "steamapps"
                 | "steamvr"
                 | "workshop"
@@ -359,10 +460,10 @@ fn steam_game(bytes: &[u8]) -> Option<(String, Label)> {
     if id == 0 {
         return None;
     }
-    Some((
-        dir.into(),
-        Label::new("Steam", get("name"), Some(&id.to_string())),
-    ))
+    let mut label = Label::new("Steam", get("name"), Some(&id.to_string()));
+    label.version = get("buildid").map(String::from);
+    label.last_played = get("LastPlayed").and_then(|s| s.parse().ok());
+    Some((dir.into(), label))
 }
 
 fn title_key(title: &str) -> String {
@@ -451,7 +552,7 @@ fn edition_key(title: &str) -> String {
     base.replace(' ', "")
 }
 
-fn group(games: Vec<Game>) -> (Vec<GameGroup>, Vec<Game>) {
+pub(crate) fn group(games: Vec<Game>) -> (Vec<GameGroup>, Vec<Game>) {
     // IDs are scoped to a launcher. An ID match can span renamed directories
     // or localized titles. Compare their most informative titles across stores.
     let mut by_id = BTreeMap::new();
@@ -766,5 +867,57 @@ mod tests {
             steam_game(br#""AppState" { "appid" "12" "name" "X" "installdir" "../other" }"#)
                 .is_none()
         );
+    }
+}
+#[cfg(test)]
+mod target_tests {
+    use super::*;
+    #[test]
+    fn app_list_disambiguates_matching_manifests_but_never_trusts_manual_roots() {
+        let root = tempfile::tempdir().unwrap();
+        let dirs = ["fixed", "usb"].map(|n| root.path().join(n));
+        for dir in &dirs {
+            fs::create_dir_all(dir.join("steamapps/common/Test")).unwrap();
+            fs::write(dir.join("steamapps/common/Test/run.exe"), b"app").unwrap();
+            fs::write(dir.join("steamapps/appmanifest_55.acf"),r#""AppState" {"appid" "55" "name" "Test" "installdir" "Test" "buildid" "37" "LastPlayed" "0"}"#).unwrap();
+        }
+        for both in [false, true] {
+            let entry = |i: usize| {
+                format!(
+                    r#""{i}" {{ "path" {} "apps" {{ "55" "333" }} }}"#,
+                    serde_json::to_string(&dirs[i]).unwrap()
+                )
+            };
+            let body = format!(
+                r#""libraryfolders" {{ {} {} }}"#,
+                entry(0),
+                if both { entry(1) } else { String::new() }
+            );
+            fs::write(dirs[0].join("steamapps/libraryfolders.vdf"), body).unwrap();
+            let report = find_duplicates(&dirs, false);
+            assert!(report.games().all(|g| !g.info.steam_target
+                && g.info.last_played == Some(0)
+                && g.info.version.as_deref() == Some("37")));
+            let mut libs = Libraries::discover(&dirs, false);
+            libs.trusted_apps = libs.steam_apps.clone();
+            let report = libs.inventory();
+            assert_eq!(
+                report.games().filter(|g| g.info.steam_target).count(),
+                usize::from(!both)
+            );
+            if both {
+                assert!(
+                    report
+                        .games()
+                        .all(|g| g.evidence == Some("Multiple Steam records"))
+                )
+            } else {
+                assert!(
+                    report
+                        .games()
+                        .any(|g| g.evidence == Some("Steam lists another library"))
+                )
+            }
+        }
     }
 }

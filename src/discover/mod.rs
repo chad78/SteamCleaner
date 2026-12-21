@@ -7,6 +7,7 @@ use std::{
 
 use crate::scan::{checked_metadata, path_key};
 
+pub mod clients;
 pub mod games;
 #[cfg(any(windows, test))]
 mod manifests;
@@ -19,6 +20,8 @@ pub struct Libraries {
     pub warnings: Vec<String>,
     seen: HashSet<PathBuf>,
     games: HashMap<PathBuf, games::Label>,
+    trusted_apps: HashMap<String, HashSet<PathBuf>>,
+    steam_apps: HashMap<String, HashSet<PathBuf>>,
     steam_libraries: HashSet<PathBuf>,
 }
 
@@ -41,6 +44,8 @@ impl Libraries {
             }
         }
         if automatic {
+            libraries.trusted_apps = libraries.steam_apps.clone();
+            libraries.other_clients();
             libraries.steam_libraries.extend(
                 libraries
                     .roots
@@ -83,7 +88,6 @@ impl Libraries {
         libraries
     }
 
-    #[cfg(any(windows, test))]
     fn add_game(
         &mut self,
         source: &'static str,
@@ -171,8 +175,15 @@ impl Libraries {
             };
             match steam_paths(text, file == "config/config.vdf") {
                 Ok(paths) => {
-                    for library in paths {
-                        self.add("Steam", library.join("steamapps/common"));
+                    for (library, apps) in paths {
+                        let common = library.join("steamapps/common");
+                        for id in apps {
+                            self.steam_apps
+                                .entry(id)
+                                .or_default()
+                                .insert(path_key(&common));
+                        }
+                        self.add("Steam", common);
                     }
                 }
                 Err(e) => self.warn(&path, e),
@@ -181,7 +192,8 @@ impl Libraries {
     }
 }
 
-fn steam_paths(text: &str, legacy: bool) -> Result<Vec<PathBuf>, &'static str> {
+type LibraryApps = (PathBuf, Vec<String>);
+fn steam_paths(text: &str, legacy: bool) -> Result<Vec<LibraryApps>, &'static str> {
     let doc = keyvalues_parser::parse(text.trim_start_matches('\u{feff}'))
         .map_err(|_| "Invalid Steam configuration")?;
     let mut fields = doc
@@ -218,7 +230,16 @@ fn steam_paths(text: &str, legacy: bool) -> Result<Vec<PathBuf>, &'static str> {
                 .get_str()
                 .or_else(|| entry.get_obj()?.get("path")?.first()?.get_str());
             if let Some(path) = path.filter(|p| Path::new(p).is_absolute()) {
-                paths.push(PathBuf::from(path));
+                let ids = entry
+                    .get_obj()
+                    .and_then(|o| o.get("apps")?.first()?.get_obj())
+                    .map(|apps| {
+                        apps.keys()
+                            .filter_map(|k| k.parse::<u32>().ok().map(|id| id.to_string()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                paths.push((PathBuf::from(path), ids));
             }
         }
     }

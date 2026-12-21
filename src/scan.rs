@@ -6,7 +6,8 @@ use std::{
     time::SystemTime,
 };
 
-use crate::discover::Libraries;
+use crate::{Control, discover::Libraries};
+pub mod extras;
 
 #[derive(Default)]
 pub struct Report {
@@ -21,6 +22,7 @@ pub struct Installer {
     pub kind: &'static str,
     pub source: &'static str,
     snapshot: Snapshot,
+    pub identical: Option<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -51,6 +53,14 @@ impl Installer {
         &self.path
     }
 
+    pub fn age_days(&self) -> u64 {
+        self.snapshot
+            .modified
+            .elapsed()
+            .unwrap_or_default()
+            .as_secs()
+            / 86400
+    }
     pub fn bytes(&self) -> u64 {
         self.snapshot.bytes
     }
@@ -238,6 +248,9 @@ fn dx_cab(name: &str) -> bool {
 }
 
 pub fn run(manual: &[PathBuf], automatic: bool) -> Report {
+    inspect(manual, automatic, &Control::default())
+}
+pub fn inspect(manual: &[PathBuf], automatic: bool, control: &Control) -> Report {
     let libraries = Libraries::discover(manual, automatic);
     let mut report = Report {
         warnings: libraries.warnings,
@@ -250,6 +263,9 @@ pub fn run(manual: &[PathBuf], automatic: bool) -> Report {
         let in_bundle = installer_dir(&file_name(&root));
         let mut pending = vec![(root, 0, in_bundle)];
         while let Some((dir, depth, bundle)) = pending.pop() {
+            if !control.visit(&dir) {
+                return report;
+            }
             if protected(&dir) || !visited.insert((path_key(&dir), bundle)) {
                 continue;
             }
@@ -262,6 +278,9 @@ pub fn run(manual: &[PathBuf], automatic: bool) -> Report {
             };
             let mut files = Vec::new();
             for entry in entries {
+                if !control.proceed() {
+                    return report;
+                }
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(e) => {
@@ -306,6 +325,7 @@ pub fn run(manual: &[PathBuf], automatic: bool) -> Report {
                             kind,
                             source,
                             snapshot,
+                            identical: None,
                         }),
                         Err(e) => report.warn(&path, e),
                     }

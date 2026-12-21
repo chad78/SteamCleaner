@@ -9,7 +9,19 @@ use std::{
 use steam_cleaner::{DuplicateReport, Installer, Report, size};
 
 mod appearance;
+mod export;
+mod panels;
+mod preferences;
+mod reveal;
+mod storage;
 use appearance::configure;
+use preferences::Preferences;
+use steam_cleaner::{
+    Control,
+    extras::{self, Finding},
+    library::{self, Drive, Options, now},
+    path_key,
+};
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
@@ -29,24 +41,54 @@ fn main() -> eframe::Result {
             };
             cc.egui_ctx
                 .set_theme(appearance::load(app.theme_path.as_deref()));
+            if let Some(p) = app
+                .theme_path
+                .as_ref()
+                .map(|p| p.with_file_name("settings.json"))
+            {
+                match Preferences::load(&p) {
+                    Ok(settings) => {
+                        app.settings = settings;
+                        app.config = Some(p);
+                    }
+                    Err(e) => {
+                        app.message = format!("Cannot read preferences. Changes are temporary. {e}")
+                    }
+                }
+            }
+            if app.settings.zoom > 0 {
+                cc.egui_ctx.set_zoom_factor(app.settings.zoom as f32 / 100.);
+            }
+            if app.settings.updates {
+                app.check_update()
+            }
             app.start(vec![]);
             Ok(Box::new(app))
         }),
     )
 }
 
-#[derive(Default, PartialEq)]
+#[derive(Default, PartialEq, Copy, Clone)]
 enum Tab {
     #[default]
     Files,
     Duplicates,
+    Pc,
+    Storage,
+    Settings,
     Folders,
     Issues,
 }
 
 enum Scan {
-    Installers(Report, String),
-    Duplicates(DuplicateReport),
+    Installers(Report, Vec<Finding>, String, Vec<(u64, PathBuf, u64)>),
+    Duplicates(
+        DuplicateReport,
+        Vec<Drive>,
+        Box<Options>,
+        Vec<PathBuf>,
+        Vec<(String, PathBuf)>,
+    ),
 }
 
 mod game_view;
@@ -54,7 +96,27 @@ mod game_view;
 #[derive(Default)]
 struct App {
     theme_path: Option<PathBuf>,
-    manual: Vec<PathBuf>,
+    settings: Preferences,
+    config: Option<PathBuf>,
+    control: Control,
+    recycling: bool,
+    review_only: Vec<Finding>,
+    pc_setup: bool,
+    applied: extras::Rules,
+    pc_review: bool,
+    disks: Vec<Drive>,
+    message: String,
+    selected_source: usize,
+    last_scan: u64,
+    last_watch: u64,
+    update: Option<JoinHandle<String>>,
+    health: Option<JoinHandle<String>>,
+    health_text: String,
+    storage_filter: String,
+    activity: storage::Activity,
+    disk_signature: Option<String>,
+    pending_save: bool,
+
     report: Report,
     selected: Vec<bool>,
     filter: String,
@@ -67,82 +129,167 @@ struct App {
 }
 
 impl App {
+    fn save(&mut self) {
+        if let Some(path) = &self.config
+            && let Err(e) = self.settings.save(path)
+        {
+            self.message = format!("Could not save preferences — {e}")
+        }
+        self.pending_save = false;
+    }
     fn start(&mut self, files: Vec<Installer>) {
         if self.worker.is_some() {
             return;
         }
+        self.save();
+        if files.is_empty() && matches!(self.tab, Tab::Duplicates | Tab::Storage) {
+            self.compare_games();
+            return;
+        }
         self.games = None;
-        let paths = self.manual.clone();
-        self.status = if files.is_empty() {
-            "Scanning game folders…"
-        } else {
+        self.recycling = !files.is_empty();
+        let paths = self.settings.folders.clone();
+        let rules = self.settings.rules.clone();
+        let compare = self.settings.library.compare;
+        self.control = Control::default();
+        let ctrl = self.control.clone();
+        self.status = if self.recycling {
             "Recycling and rescanning…"
+        } else {
+            "Scanning folders…"
         }
         .into();
         self.worker = Some(thread::spawn(move || {
             let mut failures = vec![];
+            let mut history = vec![];
+            let running = if files.is_empty() {
+                Ok(vec![])
+            } else {
+                library::processes()
+            };
             for file in &files {
-                if let Err(e) = file.recycle() {
-                    failures.push(format!("{} — {e}", file.path().display()));
+                let result = match &running {
+                    Err(e) => Err(format!("Process check failed — {e}")),
+                    Ok(active) if active.contains(&path_key(file.path())) => {
+                        Err("File is running".to_owned())
+                    }
+                    Ok(active) if active.iter().any(|exe| shares_install(file, exe)) => {
+                        Err("Close the running game before recycling its prerequisites".into())
+                    }
+                    _ => file.recycle(),
+                };
+                match result {
+                    Ok(()) => history.push((now(), file.path().to_owned(), file.bytes())),
+                    Err(e) => failures.push(format!("{} — {e}", file.path().display())),
                 }
             }
-            let mut report = steam_cleaner::run(&paths, true);
+            let mut report = steam_cleaner::inspect(&paths, true, &ctrl);
+            let mut extra = extras::scan(&rules, &report.roots, &ctrl);
+            report.roots.append(&mut extra.report.roots);
+            report.warnings.append(&mut extra.report.warnings);
+            let existing = report
+                .files
+                .iter()
+                .map(|f| path_key(f.path()))
+                .collect::<std::collections::HashSet<_>>();
+            extra
+                .report
+                .files
+                .retain(|f| !existing.contains(&path_key(f.path())));
+            report.files.append(&mut extra.report.files);
+            if compare {
+                report
+                    .warnings
+                    .extend(extras::compare(&mut report.files, &mut extra.review, &ctrl))
+            }
             let status = if files.is_empty() {
-                "Scan complete".to_owned()
+                "Scan complete".into()
             } else {
-                format!(
-                    "{} recycled · {} failed",
-                    files.len() - failures.len(),
-                    failures.len()
-                )
+                format!("{} recycled · {} failed", history.len(), failures.len())
             };
             report.warnings.extend(failures);
-            Scan::Installers(report, status)
+            Scan::Installers(report, extra.review, status, history)
         }));
     }
-
     fn compare_games(&mut self) {
         if self.worker.is_some() {
             return;
         }
-        let paths = self.manual.clone();
-        self.status = "Comparing game installations…".into();
+        self.control = Control::default();
+        let ctrl = self.control.clone();
+        let mut paths = self.settings.folders.clone();
+        let mut assigned = self.settings.assigned.clone();
+        let mut opts = self.settings.library.clone();
+        self.status = "Comparing installations…".into();
         self.worker = Some(thread::spawn(move || {
-            Scan::Duplicates(steam_cleaner::find_duplicates(&paths, true))
+            let disks = library::drives();
+            opts.remap(&mut paths, &mut assigned, &disks);
+            let mut games = steam_cleaner::inventory(&paths, true, &assigned, &ctrl);
+            opts.analyze(&mut games, &disks, &ctrl);
+            Scan::Duplicates(games, disks, Box::new(opts), paths, assigned)
         }));
     }
-
     fn poll(&mut self) {
         if !self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
             return;
         }
-        match self.worker.take().unwrap().join() {
-            Ok(Scan::Installers(report, status)) => {
+        let result = self.worker.take().unwrap().join();
+        self.recycling = false;
+        self.last_scan = now();
+        if self.control.cancelled() {
+            self.status = "Scan cancelled".into();
+            if self.games.is_none() && matches!(self.tab, Tab::Duplicates | Tab::Storage) {
+                self.tab = Tab::Files
+            }
+            return;
+        }
+        match result {
+            Ok(Scan::Installers(report, review, status, history)) => {
                 self.report = report;
+                self.applied = self.settings.rules.clone();
+                self.review_only = review;
                 self.status = status;
+                self.settings.history.extend(history);
+                if self.settings.history.len() > 2000 {
+                    self.settings
+                        .history
+                        .drain(..self.settings.history.len() - 2000);
+                }
                 self.selected = vec![false; self.report.files.len()];
                 self.filter.clear();
-                if self.tab == Tab::Duplicates {
-                    self.compare_games();
-                } else {
+                if !matches!(self.tab, Tab::Pc | Tab::Folders | Tab::Settings) {
                     self.tab = Tab::Files;
                 }
             }
-            Ok(Scan::Duplicates(report)) => {
+            Ok(Scan::Duplicates(report, disks, opts, paths, assigned)) => {
+                self.settings.folders = paths;
+                self.settings.assigned = assigned;
+                if opts.deep || opts.compare {
+                    let total = report
+                        .games()
+                        .filter(|g| !g.info.offline)
+                        .filter_map(|g| g.info.bytes)
+                        .fold(0u64, u64::saturating_add);
+                    self.settings.totals.push((now(), total));
+                    if self.settings.totals.len() > 180 {
+                        self.settings.totals.remove(0);
+                    }
+                }
                 self.games = Some(report);
+                self.disks = disks;
+                self.settings.library = *opts;
                 self.status = "Scan complete".into();
                 self.game_view = game_view::View::default();
             }
             Err(_) => {
-                self.status = "Operation interrupted. Scan again.".into();
-                self.report = Report::default();
+                self.status = "Scan interrupted".into();
+                self.selected.fill(false);
                 self.games = None;
-                self.selected.clear();
                 self.tab = Tab::Files;
             }
         }
+        self.save();
     }
-
     fn header(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new("Steam Cleaner").size(25.).strong());
@@ -154,112 +301,113 @@ impl App {
                     && let Some(folder) = rfd::FileDialog::new()
                         .set_title("Select a game or library")
                         .pick_folder()
-                    && !self.manual.contains(&folder)
+                    && !self.settings.folders.contains(&folder)
                 {
-                    self.manual.push(folder);
+                    self.settings.folders.push(folder);
+                    self.games = None;
                     self.start(vec![]);
                 }
                 if appearance::menu(ui, self.theme_path.as_deref()).is_err() {
                     self.status = "Theme not saved".into();
                 }
-                ui.colored_label(ui.visuals().weak_text_color(), &self.status);
+                if ui.available_width() > 115. {
+                    ui.add(Label::new(RichText::new(&self.status).weak()).truncate());
+                }
             });
         });
-        if self.tab == Tab::Duplicates {
-            if let Some(report) = &self.games {
-                let count = report.groups.len();
-                let examined = report.examined;
-                ui.horizontal_wrapped(|ui| {
-                    let label = if count == 1 { "group" } else { "groups" };
-                    ui.label(
-                        RichText::new(format!("{count} {label}"))
-                            .color(ui.visuals().hyperlink_color)
-                            .size(20.)
-                            .strong(),
-                    );
-                    ui.colored_label(
-                        ui.visuals().weak_text_color(),
-                        format!("·  {examined} installations checked"),
-                    );
-                    if ui.available_width() > 370. {
-                        ui.label("Use All games to compare sequels and other titles.");
-                    }
-                });
-            }
-        } else {
-            ui.add_space(10.);
-            let total = self
-                .report
-                .files
-                .iter()
-                .map(Installer::bytes)
-                .fold(0, u64::saturating_add);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(size(total))
-                        .size(32.)
-                        .strong()
-                        .color(ui.visuals().hyperlink_color),
-                );
-                ui.colored_label(ui.visuals().weak_text_color(), "in prerequisite installers");
+        if !self.message.is_empty() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("Dismiss").clicked() {
+                    self.message.clear()
+                }
+                ui.colored_label(ui.visuals().warn_fg_color, &self.message);
             });
-            ui.label("Keep installers for games you haven't started yet. A repair or update may download them again.");
-            ui.add_space(10.);
         }
-        ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut self.tab,
-                Tab::Files,
-                format!("Installers  {}", self.report.files.len()),
-            );
-            if ui
-                .selectable_value(&mut self.tab, Tab::Duplicates, "Duplicate games")
-                .clicked()
-                && self.games.is_none()
-            {
-                self.compare_games();
+        let previous = self.tab;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().button_padding.x = 8.;
+            for (tab, title) in [
+                (Tab::Files, "Installers"),
+                (Tab::Pc, "PC cleanup"),
+                (Tab::Duplicates, "Duplicate games"),
+                (Tab::Storage, "Storage"),
+                (Tab::Folders, "Folders"),
+                (Tab::Settings, "Settings"),
+            ] {
+                ui.selectable_value(&mut self.tab, tab, title);
             }
-            ui.selectable_value(
-                &mut self.tab,
-                Tab::Folders,
-                format!("Folders  {}", self.report.roots.len()),
-            );
-            let count = self.report.warnings.len();
-            if count > 0 {
+            if !self.report.warnings.is_empty() {
                 ui.selectable_value(
                     &mut self.tab,
                     Tab::Issues,
-                    RichText::new(format!("Issues  {count}")).color(ui.visuals().warn_fg_color),
+                    RichText::new(format!("Issues {}", self.report.warnings.len()))
+                        .color(ui.visuals().warn_fg_color),
                 );
             }
         });
+        if previous != self.tab {
+            self.selected.fill(false);
+            self.filter.clear();
+            if matches!(self.tab, Tab::Duplicates | Tab::Storage) && self.games.is_none() {
+                self.compare_games();
+            }
+        }
         ui.separator();
     }
-
     fn files(&mut self, ui: &mut Ui) {
-        if self.report.files.is_empty() {
+        let pc = self.tab == Tab::Pc;
+        if pc && self.pc_options(ui) {
+            return;
+        }
+        let eligible =
+            |f: &&Installer| (f.source == "PC") == pc && !self.settings.ignored.contains(f.path());
+        let mut items = self.report.files.iter().filter(eligible).peekable();
+        if items.peek().is_none() {
             ui.add_space(38.);
             ui.vertical_centered(|ui| {
-                ui.heading(if self.report.roots.is_empty() {
+                ui.heading(if pc {
+                    "No matching PC files"
+                } else if self.report.roots.is_empty() {
                     "No game folders detected"
                 } else {
                     "No matching installers"
                 });
                 ui.colored_label(
                     ui.visuals().weak_text_color(),
-                    "Use Add folder to scan a game or library in another location.",
+                    if pc {
+                        "Change categories or the age limit and scan again."
+                    } else {
+                        "Use Add folder to scan a game or library in another location."
+                    },
                 );
             });
             return;
         }
+        let total = items.map(Installer::bytes).fold(0u64, u64::saturating_add);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(size(total))
+                    .size(21.)
+                    .color(ui.visuals().hyperlink_color),
+            );
+            ui.label(if pc {
+                "Review before recycling. Active downloads may still be needed."
+            } else {
+                "Keep prerequisites needed for first launch or offline repairs."
+            });
+        });
         let query = self.filter.trim().to_lowercase();
-        let visible: Vec<_> = self
+        let mut visible: Vec<_> = self
             .report
             .files
             .iter()
             .enumerate()
+            .filter(|(_, file)| eligible(file))
             .filter(|(_, file)| {
                 query.is_empty()
+                    || file
+                        .identical
+                        .is_some_and(|n| format!("identical #{n}").contains(&query))
                     || file
                         .path()
                         .to_string_lossy()
@@ -269,11 +417,11 @@ impl App {
                     || file.source.to_lowercase().contains(&query)
             })
             .collect();
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter by game, launcher or installer")
-                    .desired_width(310.),
+                    .hint_text("Filter files or identical #")
+                    .desired_width((ui.available_width() - 355.).clamp(95., 310.)),
             );
             if ui.button("Select visible").clicked() {
                 for (i, _) in &visible {
@@ -283,31 +431,42 @@ impl App {
             if ui.button("Clear all").clicked() {
                 self.selected.fill(false);
             }
-            ui.colored_label(ui.visuals().weak_text_color(), "Largest first");
+            ui.checkbox(&mut self.settings.group_files, "Group by type");
         });
+        if self.settings.group_files {
+            visible.sort_by_key(|(_, file)| (file.kind, file.identical));
+        }
         if visible.is_empty() {
-            ui.label("No installers match your filter.");
+            ui.label("No files match your filter.");
         }
         ScrollArea::vertical()
             .id_salt("results")
             .show_rows(ui, 56., visible.len(), |ui, rows| {
                 for row in rows {
                     let (i, file) = visible[row];
-                    ui.push_id(i, |ui| installer_row(ui, file, &mut self.selected[i]));
+                    ui.push_id(i, |ui| {
+                        if installer_row(ui, file, &mut self.selected[i], &mut self.message) {
+                            self.settings.ignored.insert(file.path().to_owned());
+                            self.selected[i] = false;
+                            self.pending_save = true;
+                        }
+                    });
                 }
             });
     }
 
     fn folders(&mut self, ui: &mut Ui) {
         ScrollArea::vertical().id_salt("folders").show(ui, |ui| {
-            for path in self.manual.clone() {
+            self.launcher_picker(ui);
+            for path in self.settings.folders.clone() {
                 ui.horizontal(|ui| {
                     if ui
                         .button("Forget")
-                        .on_hover_text("Remove from this session's scan list")
+                        .on_hover_text("Stop scanning this folder")
                         .clicked()
                     {
-                        self.manual.retain(|p| *p != path);
+                        self.settings.assigned.retain(|(_, p)| *p != path);
+                        self.settings.folders.retain(|p| *p != path);
                         self.start(vec![]);
                     }
                     ui.label(format!("Added folder · {}", path.display()));
@@ -322,12 +481,17 @@ impl App {
     }
 
     fn footer(&mut self, ui: &mut Ui) {
-        if self.tab == Tab::Duplicates {
-            ui.horizontal(|ui| {
-                ui.colored_label(ui.visuals().hyperlink_color, "Read only");
-                ui.label(
-                    "Connect all drives and rescan. Use the launcher to uninstall any unwanted copies.",
-                );
+        if !matches!(self.tab, Tab::Files | Tab::Pc)
+            || (self.tab == Tab::Pc
+                && (self.pc_setup || self.pc_review || self.settings.rules.enabled.is_empty()))
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&self.status).color(ui.visuals().hyperlink_color));
+                if self.tab == Tab::Duplicates {
+                    ui.label("Verify the launcher location and saves before uninstalling.");
+                } else {
+                    ui.label("Ctrl+R  Rescan     ·     Ctrl+E  Export report");
+                }
             });
             return;
         }
@@ -360,7 +524,7 @@ impl App {
         let modal = egui::Modal::new(egui::Id::unique("confirm"))
             .frame(Frame::popup(&ctx.global_style()).inner_margin(18))
             .show(ctx, |ui| {
-                ui.set_width(535.);
+                ui.set_width((ctx.content_rect().width() - 64.).clamp(260., 535.));
                 let count = self.review.len();
                 let bytes = self
                     .review
@@ -373,12 +537,18 @@ impl App {
                     "Close games and launchers first. You can restore files from ",
                     "the trash until you empty it to free the space."
                 ));
-                ScrollArea::vertical().max_height(200.).show(ui, |ui| {
-                    for file in &self.review {
-                        ui.label(file.path().display().to_string());
-                        ui.separator();
-                    }
-                });
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "Recycling removes these files from their current folders.",
+                );
+                ScrollArea::vertical()
+                    .max_height((ctx.content_rect().height() - 214.).clamp(42., 200.))
+                    .show(ui, |ui| {
+                        for file in &self.review {
+                            ui.label(file.path().display().to_string());
+                            ui.separator();
+                        }
+                    });
                 ui.horizontal(|ui| {
                     if ui.button("Cancel").clicked() {
                         ui.close();
@@ -397,10 +567,32 @@ impl App {
     fn draw(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.poll();
+        if self.worker.is_none() {
+            self.timers(&ctx);
+        }
         if self.worker.is_some() {
             egui::CentralPanel::default().show(ui, |ui| {
-                ui.centered_and_justified(|ui| {
+                ui.add_space(ui.available_height() * 0.33);
+                ui.vertical_centered(|ui| {
                     ui.heading(&self.status);
+                    let (n, p) = self.control.status();
+                    ui.label(format!("{n} locations checked"));
+                    ui.add(Label::new(p).truncate());
+                    if !self.recycling {
+                        if ui
+                            .button(if self.control.paused() {
+                                "Resume"
+                            } else {
+                                "Pause"
+                            })
+                            .clicked()
+                        {
+                            self.control.pause(!self.control.paused())
+                        }
+                        if ui.button("Cancel scan").clicked() {
+                            self.control.cancel()
+                        }
+                    }
                 });
             });
             ctx.request_repaint_after(Duration::from_millis(80));
@@ -419,10 +611,12 @@ impl App {
             .show(ui, |ui| {
                 self.header(ui);
                 match self.tab {
-                    Tab::Files => self.files(ui),
+                    Tab::Files | Tab::Pc => self.files(ui),
+                    Tab::Settings => self.settings_panel(ui),
+                    Tab::Storage => self.storage(ui),
                     Tab::Duplicates => {
                         if let Some(games) = &self.games {
-                            self.game_view.show(ui, games);
+                            self.game_view.show(ui, games, &mut self.settings);
                         }
                     }
                     Tab::Folders => self.folders(ui),
@@ -436,6 +630,18 @@ impl App {
                     }
                 }
             });
+        if self.pending_save
+            || (matches!(
+                self.tab,
+                Tab::Pc | Tab::Settings | Tab::Duplicates | Tab::Files
+            ) && ctx.input(|i| {
+                i.pointer.any_released()
+                    || i.key_released(egui::Key::Enter)
+                    || i.key_released(egui::Key::Space)
+            }))
+        {
+            self.save()
+        }
         if !self.review.is_empty() {
             self.confirm(&ctx);
         }
@@ -445,14 +651,44 @@ impl App {
     }
 }
 
-fn installer_row(ui: &mut Ui, file: &Installer, selected: &mut bool) {
+fn shares_install(file: &Installer, exe: &std::path::Path) -> bool {
+    if file.source == "PC" {
+        return false;
+    }
+    let Some(game) = file
+        .path()
+        .ancestors()
+        .find(|a| a.parent().is_some_and(|d| d.ends_with("steamapps/common")))
+    else {
+        return false;
+    };
+    exe.starts_with(path_key(game))
+}
+fn installer_row(ui: &mut Ui, file: &Installer, selected: &mut bool, message: &mut String) -> bool {
+    let mut ignore = false;
     let path = file.path().display().to_string();
     let name = file
         .path()
         .file_name()
         .unwrap_or_default()
         .to_string_lossy();
-    let title = format!("{name}   ·   {}   ·   {}", file.kind, file.source);
+    let identical = file
+        .identical
+        .map(|i| format!("Identical #{i}  ·  "))
+        .unwrap_or_default();
+    let title = format!(
+        "{identical}{name}   ·   {}   ·   {}   ·   {}d",
+        file.kind,
+        file.source,
+        file.age_days()
+    );
+    let reason = extras::CATEGORIES
+        .iter()
+        .find(|c| c.name() == file.kind)
+        .map(|c| c.reason())
+        .unwrap_or(
+            "Known prerequisite filename in an installer directory. May be required for setup.",
+        );
     Frame::NONE
         .fill(ui.visuals().window_fill)
         .corner_radius(6)
@@ -463,11 +699,12 @@ fn installer_row(ui: &mut Ui, file: &Installer, selected: &mut bool) {
             ui.horizontal(|ui| {
                 ui.checkbox(selected, "").on_hover_text(&path);
                 ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width() - 105., 40.),
+                    egui::vec2(ui.available_width() - 215., 40.),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
                         ui.spacing_mut().item_spacing.y = 3.;
-                        ui.add(Label::new(RichText::new(title).strong()).truncate());
+                        ui.add(Label::new(RichText::new(&title).strong()).truncate())
+                            .on_hover_text(format!("{title}\n{reason}"));
                         ui.add(
                             Label::new(
                                 RichText::new(&path)
@@ -480,10 +717,23 @@ fn installer_row(ui: &mut Ui, file: &Installer, selected: &mut bool) {
                     },
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ignore = ui
+                        .small_button("Ignore")
+                        .on_hover_text("Hide this path until reset in Settings")
+                        .clicked();
+                    if ui
+                        .small_button("Reveal")
+                        .on_hover_text("Open containing folder and highlight this file")
+                        .clicked()
+                        && let Err(e) = reveal::containing_folder(file.path())
+                    {
+                        *message = e.to_string();
+                    }
                     ui.label(RichText::new(size(file.bytes())).color(ui.visuals().hyperlink_color));
                 });
             });
         });
+    ignore
 }
 
 fn action<'a>(ui: &Ui, title: &'a str) -> Button<'a> {
@@ -629,6 +879,13 @@ mod tests {
         click(&ctx, &mut app, "Duplicate games");
         click(&ctx, &mut app, "All games");
         fs::remove_dir_all(&dir).unwrap();
+        click(&ctx, &mut app, "Open containing folder");
+        let labels = frame(&ctx, &mut app, vec![]);
+        assert!(
+            labels
+                .iter()
+                .any(|(t, _)| t.contains("Connect the drive and rescan"))
+        );
         click(&ctx, &mut app, "Open folder");
         let labels = frame(&ctx, &mut app, vec![]);
         assert!(
@@ -639,6 +896,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn cleanup_categories_persist_and_switching_views_clears_selection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("prefs/settings.json");
+        let redist = tmp.path().join("Redist");
+        fs::create_dir(&redist).unwrap();
+        fs::write(redist.join("dxsetup.exe"), b"file").unwrap();
+        let report = steam_cleaner::run(&[redist], false);
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let mut app = App {
+            selected: vec![false],
+            report,
+            settings: Preferences::load(&path).unwrap(),
+            config: Some(path.clone()),
+            ..Default::default()
+        };
+        assert!(app.settings.rules.enabled.is_empty());
+        click(&ctx, &mut app, "Select visible");
+        assert!(app.selected[0]);
+        click(&ctx, &mut app, "PC cleanup");
+        assert!(!app.selected[0]);
+        click(&ctx, &mut app, "Temporary files");
+        let p = Preferences::load(&path).unwrap();
+        assert_eq!(p.rules.enabled, vec![extras::Category::Temp]);
+        assert_eq!(p.rules.age, 30);
+        assert!(app.review.is_empty());
+    }
+    #[test]
+    fn offline_rows_offer_no_live_actions() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("Game");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("test.exe"), b"data").unwrap();
+        let mut games = steam_cleaner::find_duplicates(&[temp.path().into()], false);
+        games.unmatched[0].info.offline = true;
+        let mut app = App {
+            tab: Tab::Duplicates,
+            games: Some(games),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        click(&ctx, &mut app, "All games");
+        let labels = frame(&ctx, &mut app, vec![]);
+        assert!(labels.iter().any(|(t, _)| t.starts_with("Offline")));
+        assert!(
+            !labels
+                .iter()
+                .any(|(t, _)| t.starts_with("Open ") || t.starts_with("Uninstall"))
+        );
+    }
     #[test]
     fn review_respects_filter_and_cancel_keeps_files() {
         let temp = tempfile::tempdir().unwrap();

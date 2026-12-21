@@ -8,6 +8,12 @@ const MODES: [(ThemePreference, &str); 3] = [
 ];
 
 pub fn settings_path() -> Option<PathBuf> {
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+        && (dir.join("portable.txt").is_file() || env::args_os().any(|v| v == "--portable"))
+    {
+        return Some(dir.join("SteamCleaner-data/theme"));
+    }
     #[cfg(windows)]
     let base = env::var_os("APPDATA").map(PathBuf::from);
     #[cfg(not(windows))]

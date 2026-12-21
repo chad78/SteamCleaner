@@ -1,6 +1,9 @@
 mod discover;
+mod progress;
 mod recycle;
 mod scan;
+pub use progress::Control;
+pub use scan::{checked_metadata, extras, inspect, path_key};
 
 pub use scan::{Installer, Report, run};
 
@@ -20,3 +23,5 @@ pub fn size(bytes: u64) -> String {
 }
 
 pub use discover::games::{DuplicateReport, Game, GameGroup, find_duplicates};
+pub mod library;
+pub use discover::{clients::SOURCES, games::inventory};
