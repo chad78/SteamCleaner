@@ -244,7 +244,13 @@ impl Libraries {
         let mut physical = HashSet::new();
         let games: Vec<_> = found
             .into_values()
-            .filter(|game| physical_id(&game.path).is_none_or(|id| physical.insert(id)))
+            .filter_map(|mut game| {
+                game.info.directory_id = physical_id(&game.path);
+                game.info
+                    .directory_id
+                    .is_none_or(|id| physical.insert(id))
+                    .then_some(game)
+            })
             .collect();
         let examined = games.len();
         let (groups, unmatched) = group(games);
@@ -329,12 +335,14 @@ impl Libraries {
                 }
             }
         }
+        let registered = self.games.contains_key(&key) && label.id.is_some();
         found.insert(
             key,
             Game {
                 source: label.source,
                 id: label.id,
                 info: crate::library::Info {
+                    registered_game: registered && looks_like_game(&entries),
                     steam_target: label.steam_target,
                     version: label.version,
                     last_played: label.last_played,
@@ -902,6 +910,29 @@ mod tests {
         assert_ne!(edition_key("Museum++"), edition_key("Museum+"));
         assert_eq!(edition_key("Museum+ Demo"), edition_key("Museum+"));
         assert_eq!(title_key("Pac-Man Museum+"), title_key("PAC MAN MUSEUM +"));
+    }
+
+    #[test]
+    fn registered_game_roots_can_be_reviewed_across_launchers() {
+        let dir = tempdir().unwrap();
+        let mut libs = Libraries::default();
+        for source in ["GOG Galaxy", "Epic Games"] {
+            let path = dir.path().join(source).join("Orbit");
+            install(&path);
+            libs.add_game(source, path, Some("Orbit"), Some("123"));
+        }
+        let plan = crate::batch::plan(
+            &libs.inventory(),
+            &crate::batch::Rules {
+                keep_launcher: "GOG Galaxy".into(),
+                ..Default::default()
+            },
+            &Default::default(),
+            &Default::default(),
+        );
+        assert_eq!(plan.removals.len(), 1);
+        assert_eq!(plan.removals[0].source, "Epic Games");
+        assert_eq!(plan.removals[0].keep_source, "GOG Galaxy");
     }
 
     #[test]

@@ -28,6 +28,12 @@ pub fn days(timestamp: u64) -> u64 {
 pub struct Info {
     #[serde(skip)]
     pub steam_target: bool,
+    #[serde(skip)]
+    pub directory_id: Option<(u64, u64)>,
+    #[serde(skip)]
+    pub scanned_modified: Option<SystemTime>,
+    #[serde(skip)]
+    pub registered_game: bool,
     pub locales: Vec<String>,
     pub version: Option<String>,
     pub last_played: Option<u64>,
@@ -64,6 +70,7 @@ impl Info {
         };
         let stamp = |time: SystemTime| chrono::DateTime::<chrono::Utc>::from(time).timestamp();
         Self {
+            scanned_modified: meta.modified().ok(),
             folder_created: meta.created().ok().map(stamp),
             folder_modified: meta.modified().ok().map(stamp),
             ..Self::default()

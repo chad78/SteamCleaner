@@ -152,22 +152,27 @@ impl View {
             if changed {self.batch_plan=None;self.batch_ready=None;}
             if ui.button("Generate preview").clicked(){
                 let plan=batch::plan(report,&prefs.batch,&prefs.keep,&prefs.hidden);
-                self.batch_selected=vec![true;plan.removals.len()];
+                self.batch_selected=plan.removals.iter().map(|r|r.reason=="Same launcher ID").collect();
                 self.batch_plan=Some(plan);
                 self.batch_results.clear();
                 self.batch_ready=Some(std::time::Instant::now()+std::time::Duration::from_secs(3));
             }
             if let Some(plan)=&self.batch_plan {
+                ui.label("Only matching launcher IDs start selected. Check title and folder matches carefully.");
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button("Select all proposals").clicked(){ self.batch_selected.fill(true); }
+                    if ui.button("Clear selection").clicked(){ self.batch_selected.fill(false); }
+                });
                 let selected=self.batch_selected.iter().filter(|v|**v).count();
                 let bytes=plan.removals.iter().zip(&self.batch_selected).filter(|(_,s)|**s).filter_map(|(r,_)|r.bytes).fold(0u64,u64::saturating_add);
                 let unknown=plan.removals.iter().zip(&self.batch_selected).filter(|(r,s)|**s && r.bytes.is_none()).count();
-                ui.strong(format!("{selected} folders selected · {} known logical size · {unknown} sizes unknown",size(bytes)));
+                ui.strong(format!("Selected {selected} of {} · {} measured · {unknown} sizes unknown", plan.removals.len(), size(bytes)));
                 ui.label("Entire selected game folders, including local saves and mods inside them, will move to the system trash. Back up what you need and close games and launchers. Launcher records may need repair afterward. Space is recovered after emptying trash.");
                 ScrollArea::vertical().id_salt("batch-preview").max_height(230.).show(ui,|ui|{
                     for (item,selected) in plan.removals.iter().zip(&mut self.batch_selected){
-                        ui.checkbox(selected,format!("{} · {}",item.title,item.source));
-                        ui.label(format!("Remove  {}",item.path.display()));
-                        ui.weak(format!("Retain  {}",item.keep.display()));
+                        ui.checkbox(selected,format!("{} · {} · {}",item.title,item.reason,item.bytes.map(size).unwrap_or_else(||"Size unknown".into())));
+                        ui.label(format!("Remove from {} · {}",item.source,item.path.display()));
+                        ui.weak(format!("Keep on {} · {}",item.keep_source,item.keep.display()));
                         ui.separator();
                     }
                     for issue in &plan.skipped{ui.weak(format!("Skipped — {issue}"));}

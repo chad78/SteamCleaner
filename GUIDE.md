@@ -1,10 +1,10 @@
 # Games Rustodian user guide
 
-This guide follows the current source. Batch cleanup, folder dates and the recent matching fixes are awaiting the next downloadable release.
+Version 1.0.1 for Windows and Linux x64
 
-[Download Games Rustodian](https://github.com/chad78/SteamCleaner/releases/tag/1.0.0) · [Overview](README.md) · [License](LICENSE)
+[Download Games Rustodian](https://github.com/chad78/SteamCleaner/releases/tag/1.0.1) · [Overview](README.md) · [License](LICENSE)
 
-Extract your Windows or Linux x64 download before starting. The desktop app and the read-only scanner are written in Rust. Both run locally. Back up important saves and mods before making changes to an installation.
+Extract the package or download an individual executable. On Linux, make standalone downloads executable with `chmod +x games-rustodian` or `chmod +x rustodian-scan`. The desktop app and the read-only scanner are written in Rust. Both run locally. Back up important saves and mods before making changes to an installation.
 
 ## Using the desktop app
 
@@ -41,7 +41,7 @@ Connect the drives you want to compare and open **Duplicate games**. Choose **Re
 | --- | --- |
 | All matches | Repeated installations and related editions. Filter by **Same launcher** or **Across launchers**. Use **Any launcher** to include unidentified folders. |
 | Same launcher ID | Two or more distinct install directories share a product identifier within one launcher. IDs from different stores are never equated. |
-| Possible match by title or folder name | Titles agree after case, punctuation and spacing are normalized. A folder label is a fallback where metadata is missing. |
+| Possible match by title or folder name | Titles agree after case, most punctuation and spacing are normalized. A plus sign remains significant. A folder label is a fallback where metadata is missing. |
 | Related editions | Titles share a base name after recognizing common labels such as Demo, Original, Full Game, HD Remaster and Definitive Edition. Each original title and path stays visible. |
 | All games | Search the complete detected inventory, including unmatched titles and sequels. A numbered sequel has its own comparison key. |
 
@@ -61,11 +61,11 @@ Open **Duplicate games → Batch cleanup** to choose which connected copy to ret
 
 Choose newest folder modification, newest folder creation, largest complete measured size, highest Steam build, or lowest drive letter/path. Select a second rule for ties or unavailable values. Numeric Steam builds are compared only for the same Steam app ID. Saved launcher preferences can favor keeping one storefront and removing another. An existing manual Keep mark takes priority, followed by keep-launcher, remove-launcher, Steam's listed copy when enabled, the primary rule and the tie breaker. Multiple manual Keep marks remain protected. A removal preference never removes the sole connected copy.
 
-**Generate preview** shows the full removal path and retained path for every proposal. Uncheck any removal you want to keep. Unknown or tied values that the second rule cannot resolve are skipped. Folder dates, size and matching titles are clues, and a proposed match can be wrong.
+**Generate preview** shows the full removal path and retained path for every proposal. Only proposals with the same launcher ID start checked. Review matches based on titles or folder names individually, or choose **Select all proposals** to include them. **Clear selection** unchecks every proposal. Uncheck any removal you want to keep. Unknown or tied values that the second rule cannot resolve are skipped. Folder dates, size and matching titles are clues, and a proposed match can be wrong.
 
 Confirmation becomes available after three seconds. **Move selected game folders to trash** removes the entire selected folders, including saves and mods stored inside them. Back up needed content and close games and launchers first. This action uses the system Recycle Bin or trash and does not invoke launcher uninstalls. Launcher records may need repair, and shared or externally stored files may remain. No permanent-delete fallback is used if trash is unavailable.
 
-Before each removal the app rechecks both directory identities and timestamps, verifies the retained folder is still present and checks running processes. Changed, replaced or disconnected folders are reported as failures. Overlapping installation and library paths are excluded from the preview. Filesystem checks and recycling are separate operations, so avoid changing installations during cleanup.
+At preview time the app checks for replaced or missing folders, including a different drive mounted at the old path. Before each removal the app rechecks both directory identities and timestamps, verifies the retained folder is still present and checks running processes. Changed, replaced or disconnected folders are reported as failures. Overlapping installation and library paths are excluded from the preview. Filesystem checks and recycling are separate operations, so avoid changing installations during cleanup.
 
 The dialog reports each outcome. **Stop after current folder** stops before the next operation. Successful removals leave the current inventory and saved offline snapshots. Restore from system trash before emptying it, then rescan. Moving to trash does not recover space until the trash is emptied.
 
@@ -108,7 +108,7 @@ In **Settings**, turn on **Remember games on disconnected drives** and scan **Du
 
 Windows registry and ProgramData discovery are Windows-only. Folder probes and supported local client configurations also work on Linux. **Folders → Add library** lets you choose a launcher explicitly, including Game Jolt and itch.io. These labels describe a library and cannot establish launcher registration. Launchers can change formats or omit install locations. Use the actual local game folder for an unrecognized installation. Selecting a Steam installation also reads its library list.
 
-The scanner looks for known DirectX, Visual C++, Unreal Engine, .NET, PhysX, XNA and OpenAL installer names under recognized installer directories. It includes selected DirectX cabinets only alongside `DXSETUP.exe`. See [the matching rules](https://github.com/chad78/SteamCleaner/blob/1.0.0/src/scan.rs). Scans are depth-limited and don't create folders. Steamworks Shared, Proton runtimes, protected game locations and common saves, mods and workshop directories are excluded. The old broad matches for executable files, shared libraries and Ren'Py platform files have been retired.
+The scanner looks for known DirectX, Visual C++, Unreal Engine, .NET, PhysX, XNA and OpenAL installer names under recognized installer directories. It includes selected DirectX cabinets only alongside `DXSETUP.exe`. See [the matching rules](https://github.com/chad78/SteamCleaner/blob/1.0.1/src/scan.rs). Scans are depth-limited and don't create folders. Steamworks Shared, Proton runtimes, protected game locations and common saves, mods and workshop directories are excluded. The old broad matches for executable files, shared libraries and Ren'Py platform files have been retired.
 
 The app skips symlinks and Windows reparse points. It rechecks the path, file type, size and timestamps immediately before recycling. Use trusted game folders and avoid concurrent changes. The final filesystem check and the system trash operation are separate steps.
 
@@ -141,4 +141,4 @@ cargo test --locked --all-targets
 cargo build --locked --release --bins
 ```
 
-Executables land in `target/release`. To build just the terminal scanner, use `cargo build --locked --release --no-default-features --bin rustodian-scan`. The [build workflow](https://github.com/chad78/SteamCleaner/blob/1.0.0/.github/workflows/build.yml) checks Windows and Linux and packages binaries as workflow artifacts.
+Executables land in `target/release`. To build just the terminal scanner, use `cargo build --locked --release --no-default-features --bin rustodian-scan`. The [build workflow](https://github.com/chad78/SteamCleaner/blob/1.0.1/.github/workflows/build.yml) checks Windows and Linux and packages binaries as workflow artifacts.

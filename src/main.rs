@@ -860,7 +860,7 @@ mod tests {
         assert!(
             labels
                 .iter()
-                .any(|(text, _)| text.contains("1 folders selected"))
+                .any(|(text, _)| text.contains("Only matching launcher IDs start selected"))
         );
         assert!(app.game_view.confirming());
         assert!(!app.game_view.busy());

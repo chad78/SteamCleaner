@@ -61,9 +61,23 @@ struct Stamp {
     created: Option<SystemTime>,
 }
 impl Stamp {
+    fn scanned(game: &Game) -> Result<Self, String> {
+        let stamp = Self::read(&game.path)?;
+        if game.info.directory_id != Some(stamp.id)
+            || game.info.scanned_modified != Some(stamp.modified)
+        {
+            return Err("Installation changed since scan. Rescan before cleanup.".into());
+        }
+        Ok(stamp)
+    }
     fn read(path: &Path) -> Result<Self, String> {
         let meta = checked_metadata(path).map_err(|e| e.to_string())?;
-        if !meta.is_dir() {
+        if !meta.is_dir()
+            || !matches!(
+                std::fs::read_dir(path).map_err(|e| e.to_string())?.next(),
+                Some(Ok(_))
+            )
+        {
             return Err("Installation folder is unavailable".into());
         }
         Ok(Self {
@@ -81,6 +95,8 @@ pub struct Removal {
     pub keep: PathBuf,
     pub bytes: Option<u64>,
     pub source: String,
+    pub keep_source: String,
+    pub reason: &'static str,
     removed: Stamp,
     retained: Stamp,
 }
@@ -223,7 +239,7 @@ pub fn plan(
                 );
             }
             let retained = candidates[0];
-            let keeper = Stamp::read(&retained.path)?;
+            let keeper = Stamp::scanned(retained)?;
             let mut removals = vec![];
             for game in live {
                 if game.path == retained.path || keep.contains(&key(game)) {
@@ -231,22 +247,20 @@ pub fn plan(
                 }
                 // Reject nested installations, shared physical folders and library roots.
                 let path = path_key(&game.path);
-                if report
-                    .roots
-                    .iter()
-                    .any(|r| path == path_key(r) || path_key(r).starts_with(&path))
-                    || report.games().any(|other| {
-                        other.path != game.path && {
-                            let other = path_key(&other.path);
-                            other.starts_with(&path) || path.starts_with(&other)
-                        }
-                    })
-                {
+                if report.roots.iter().any(|r| {
+                    let root = path_key(r);
+                    root.starts_with(&path) && (root != path || !game.info.registered_game)
+                }) || report.games().any(|other| {
+                    other.path != game.path && {
+                        let other = path_key(&other.path);
+                        other.starts_with(&path) || path.starts_with(&other)
+                    }
+                }) {
                     return Err(
                         "Overlapping game or library paths require individual review".into(),
                     );
                 }
-                let removed = Stamp::read(&game.path)?;
+                let removed = Stamp::scanned(game)?;
                 if removed.id == keeper.id {
                     return Err("Paths refer to the same directory".into());
                 }
@@ -260,6 +274,8 @@ pub fn plan(
                         game.info.bytes
                     },
                     source: game.source.into(),
+                    keep_source: retained.source.into(),
+                    reason: group.reason,
                     removed,
                     retained: keeper.clone(),
                 });
@@ -307,6 +323,8 @@ mod tests {
             let path = root.path().join(format!("copy-{i}"));
             std::fs::create_dir(&path).unwrap();
             std::fs::write(path.join("game.exe"), b"game").unwrap();
+            let directory_id = crate::discover::games::physical_id(&path);
+            let scanned_modified = std::fs::metadata(&path).unwrap().modified().ok();
             games.push(Game {
                 source,
                 title: "Example".into(),
@@ -315,6 +333,8 @@ mod tests {
                 folder_title: false,
                 evidence: None,
                 info: crate::library::Info {
+                    directory_id,
+                    scanned_modified,
                     folder_created: Some(i as i64),
                     folder_modified: Some(i as i64),
                     bytes: Some((i + 1) as u64),
@@ -523,6 +543,19 @@ mod tests {
             .is_err()
         );
         assert!(!called.get() && item.path.exists());
+    }
+    #[test]
+    fn replacement_before_preview_blocks_the_group() {
+        for index in [0, 2] {
+            let (_root, report) = fixture();
+            let path = &report.groups[0].installs[index].path;
+            std::fs::rename(path, path.with_extension("old")).unwrap();
+            std::fs::create_dir(path).unwrap();
+            std::fs::write(path.join("other.exe"), b"other").unwrap();
+            let result = preview(&report, &Rules::default());
+            assert!(result.removals.is_empty());
+            assert!(result.skipped[0].contains("changed since scan"));
+        }
     }
     #[test]
     fn changed_or_replaced_directory_cannot_reach_trash() {
