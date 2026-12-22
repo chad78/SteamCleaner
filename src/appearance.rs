@@ -70,23 +70,36 @@ pub fn configure(ctx: &egui::Context) {
             v.hyperlink_color = rgb(100, 226, 196);
             v.override_text_color = Some(rgb(234, 241, 250));
             v.weak_text_color = Some(rgb(166, 187, 210));
+            v.error_fg_color = rgb(255, 140, 137);
             v.warn_fg_color = rgb(255, 197, 116);
             v.selection.bg_fill = rgb(23, 109, 110);
-            rgb(44, 62, 84)
+            rgb(36, 51, 71)
         } else {
             v.panel_fill = rgb(240, 245, 249);
             v.window_fill = Color32::WHITE;
             v.hyperlink_color = rgb(0, 102, 92);
             v.override_text_color = Some(rgb(23, 37, 56));
             v.weak_text_color = Some(rgb(68, 89, 111));
+            v.error_fg_color = rgb(164, 31, 41);
             v.warn_fg_color = rgb(142, 70, 0);
             v.selection.bg_fill = rgb(156, 230, 215);
-            rgb(225, 235, 243)
+            rgb(229, 237, 244)
         };
         v.widgets.inactive.bg_fill = button;
         v.widgets.inactive.weak_bg_fill = button;
-        v.widgets.inactive.bg_stroke = egui::Stroke::new(1., v.weak_text_color());
-        style.spacing.button_padding = egui::vec2(12., 8.);
+        v.widgets.inactive.bg_stroke =
+            egui::Stroke::new(1., button.lerp_to_gamma(v.weak_text_color(), 0.38));
+        v.widgets.inactive.corner_radius = 6.into();
+        v.widgets.hovered.corner_radius = 6.into();
+        v.widgets.active.corner_radius = 6.into();
+        v.widgets.hovered.weak_bg_fill = button.lerp_to_gamma(v.hyperlink_color, 0.16);
+        v.widgets.hovered.bg_stroke = egui::Stroke::new(1., v.hyperlink_color);
+        v.extreme_bg_color = if v.dark_mode {
+            rgb(11, 18, 30)
+        } else {
+            Color32::WHITE
+        };
+        style.spacing.button_padding = egui::vec2(11., 6.);
         style.spacing.item_spacing = egui::vec2(10., 8.);
         style.spacing.interact_size.y = 30.;
         style.spacing.icon_width = 18.;
@@ -127,4 +140,28 @@ fn upgrade_preserves_preferences_without_overwriting_new_choices() {
         ThemePreference::Light
     );
     assert_eq!(fs::read_to_string(old.join("theme")).unwrap(), "Dark");
+}
+
+pub fn metric(ui: &mut Ui, value: String, caption: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.;
+        ui.label(egui::RichText::new(value).size(20.).strong());
+        ui.weak(caption);
+    });
+}
+
+pub fn brand(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(31., 31.), egui::Sense::hover());
+    let accent = ui.visuals().hyperlink_color;
+    let paint = ui.painter();
+    for (offset, alpha) in [(6., 0.52), (0., 0.76), (-6., 1.)] {
+        let center = rect.center() + egui::vec2(0., offset);
+        let vertices =
+            [(0., -7.), (14., 0.), (0., 7.), (-14., 0.)].map(|(x, y)| center + egui::vec2(x, y));
+        paint.add(egui::Shape::convex_polygon(
+            vertices.to_vec(),
+            accent.gamma_multiply(alpha),
+            egui::Stroke::new(1.5, ui.visuals().panel_fill),
+        ));
+    }
 }

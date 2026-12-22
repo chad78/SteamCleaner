@@ -48,7 +48,14 @@ impl App {
                 self.pc_review = true
             }
             if ui
-                .add_enabled(enabled > 0, Button::new("Scan PC"))
+                .add_enabled(
+                    enabled > 0,
+                    if self.pc_setup {
+                        action(ui, "Scan PC")
+                    } else {
+                        Button::new("Scan PC")
+                    },
+                )
                 .clicked()
             {
                 self.pc_setup = enabled == 0;
@@ -73,53 +80,88 @@ impl App {
                         .suffix(" MiB"),
                 );
             });
-            ui.label(
-                "Choose what to scan, then use Scan PC. Age applies to recyclable files only.",
-            );
-            ScrollArea::vertical().show(ui, |ui| {
-                for c in CATEGORIES {
-                    if c == extras::Category::Screenshots {
-                        ui.separator();
-                        ui.heading("Inspect only");
-                    }
-                    let mut on = self.settings.rules.enabled.contains(&c);
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.checkbox(&mut on, c.name()).changed() {
-                            self.settings.toggle_category(c, on);
-                        }
-                        if self.settings.advanced
-                            && ui
-                                .small_button("+ Folder")
-                                .on_hover_text("Also apply this rule inside a dedicated folder")
-                                .clicked()
-                            && let Some(p) = rfd::FileDialog::new()
-                                .set_title("Choose a dedicated folder for this category")
-                                .pick_folder()
-                        {
-                            if !self.settings.rules.custom.contains(&(c, p.clone())) {
-                                self.settings.rules.custom.push((c, p));
+            ScrollArea::vertical().id_salt("categories").show(ui, |ui| {
+                for review in [false, true] {
+                    Frame::NONE
+                        .fill(ui.visuals().window_fill)
+                        .inner_margin(12)
+                        .corner_radius(8)
+                        .show(ui, |ui| {
+                            ui.set_min_width(ui.available_width());
+                            ui.spacing_mut().item_spacing.y = 4.;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.heading(if review {
+                                    "Inspect only"
+                                } else {
+                                    "Files to review"
+                                });
+                                ui.weak(if review {
+                                    "Open in your file manager. No recycling or age limit."
+                                } else if enabled == 0 {
+                                    "Choose categories, then select Scan PC."
+                                } else {
+                                    "Age and size limits apply."
+                                });
+                            });
+                            ui.separator();
+                            for c in CATEGORIES.into_iter().filter(|c| c.review() == review) {
+                                let mut on = self.settings.rules.enabled.contains(&c);
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.allocate_ui(egui::vec2(188., 30.), |ui| {
+                                        ui.set_min_width(188.);
+                                        if ui
+                                            .checkbox(&mut on, c.name())
+                                            .on_hover_text(c.reason())
+                                            .changed()
+                                        {
+                                            self.settings.toggle_category(c, on);
+                                        }
+                                    });
+                                    if self.settings.advanced
+                                        && ui
+                                            .small_button("+ Folder")
+                                            .on_hover_text(
+                                                "Also apply this rule inside a dedicated folder",
+                                            )
+                                            .clicked()
+                                        && let Some(p) = rfd::FileDialog::new()
+                                            .set_title(
+                                                "Choose a dedicated folder for this category",
+                                            )
+                                            .pick_folder()
+                                    {
+                                        if !self.settings.rules.custom.contains(&(c, p.clone())) {
+                                            self.settings.rules.custom.push((c, p));
+                                        }
+                                        self.settings.toggle_category(c, true);
+                                    }
+                                    if ui.available_width() > 180. {
+                                        ui.add(
+                                            Label::new(RichText::new(c.reason()).weak()).truncate(),
+                                        )
+                                        .on_hover_text(c.reason());
+                                    }
+                                });
+                                self.settings.rules.custom.retain(|(kind, path)| {
+                                    *kind != c
+                                        || ui
+                                            .horizontal_wrapped(|ui| {
+                                                let remove = ui.small_button("Forget").clicked();
+                                                ui.label(path.display().to_string());
+                                                !remove
+                                            })
+                                            .inner
+                                });
                             }
-                            self.settings.toggle_category(c, true);
-                        }
-                        ui.weak(c.reason());
-                    });
-                    self.settings.rules.custom.retain(|(kind, path)| {
-                        *kind != c
-                            || ui
-                                .horizontal_wrapped(|ui| {
-                                    let remove = ui.small_button("Forget").clicked();
-                                    ui.label(path.display().to_string());
-                                    !remove
-                                })
-                                .inner
-                    });
+                        });
                 }
             });
             return true;
         }
         if self.pc_review {
             self.selected.fill(false);
-            ui.label("Inspect these in your file manager. Missing records can also mean a disconnected drive.");
+            ui.heading("Inspect in your file manager")
+                .on_hover_text("Missing records can also mean a disconnected drive.");
             ScrollArea::vertical().show(ui, |ui| {
                 if self.review_only.is_empty() {
                     ui.label("No inspection results. Choose categories and scan again.");
@@ -147,7 +189,7 @@ impl App {
     }
     pub(super) fn launcher_picker(&mut self, ui: &mut Ui) {
         ui.heading("Game libraries");
-        ui.label("Choose a launcher and add the folder containing its games. Custom uses automatic detection.");
+        ui.weak("Add a library folder. Choose Custom for automatic detection.");
         ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("launcher")
                 .selected_text(SOURCES[self.selected_source])
@@ -202,25 +244,36 @@ impl App {
     }
     pub(super) fn settings_panel(&mut self, ui: &mut Ui) {
         ScrollArea::vertical().id_salt("prefs").show(ui,|ui|{
-            ui.heading("Scan preferences");
-            ui.label("Rescan to apply changes. Full comparisons may read many gigabytes.");
+            ui.horizontal_wrapped(|ui|{ui.heading("Game scans");ui.weak("Rescan to apply changes.");});
+            let mut export=false;
+            Frame::NONE.fill(ui.visuals().window_fill).inner_margin(12).corner_radius(8).show(ui,|ui|{
+            ui.set_min_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y=4.;
             let cfg=&mut self.settings;
-            if ui.checkbox(&mut cfg.library.deep,"Measure game folders and check for saves and mods (off for quick scans)").changed(){self.games=None;}
-            if ui.checkbox(&mut cfg.library.compare,"Compare file contents for matching games, installers, PC files and screenshots").changed(){self.games=None;}
+            if ui.checkbox(&mut cfg.library.deep,"Measure game folders and check for saves and mods").on_hover_text("Turn off for faster scans.").changed(){self.games=None;}
+            if ui.checkbox(&mut cfg.library.compare,"Compare file contents").on_hover_text("Reads matching games, installers, PC files and screenshots. Large comparisons can read many gigabytes.").changed(){self.games=None;}
             if ui.checkbox(&mut cfg.library.covers,"Show locally cached Steam artwork").changed(){self.games=None;}
             if ui.checkbox(&mut cfg.library.remember,"Remember games on disconnected drives").changed(){
                 if !cfg.library.remember{cfg.library.snapshots.clear();}self.games=None;
             }
-            ui.weak(format!("{} saved installations. Requires a volume GUID or filesystem UUID.",cfg.library.snapshots.len()));
+            if cfg.library.remember {ui.weak(format!("{} saved installations",cfg.library.snapshots.len())).on_hover_text("Requires a volume GUID or filesystem UUID.");}
             if ui.checkbox(&mut cfg.library.observe,"Remember games seen running during scans").changed(){
                 if !cfg.library.observe{cfg.library.activity.clear();}self.games=None;
             }
+            });
+            ui.heading("Automatic scans");
+            Frame::NONE.fill(ui.visuals().window_fill).inner_margin(12).corner_radius(8).show(ui,|ui|{
+            ui.set_min_width(ui.available_width());
+            let cfg=&mut self.settings;
             ui.checkbox(&mut cfg.watch,"Rescan when drives change while this window is open");
             ui.horizontal_wrapped(|ui|{
                 ui.label("Rescan current view every");
                 ui.add(egui::DragValue::new(&mut cfg.interval).range(0..=1440).suffix(" min"));
                 ui.weak("0 disables scheduling. Scans never recycle automatically.");
             });
+            });
+            ui.heading("Display and controls");
+            let cfg=&mut self.settings;
             ui.checkbox(&mut cfg.advanced,"Advanced mode · allow custom PC cleanup folders");
             ui.horizontal_wrapped(|ui|{
                 ui.label("Display scale");
@@ -230,7 +283,6 @@ impl App {
             ui.label("Ctrl+R rescan   ·   Ctrl+E export   ·   Ctrl+1–4 switch views");
             ui.separator();
             ui.heading("Reports and history");
-            let mut export=false;
             ui.horizontal_wrapped(|ui|{
                 export=ui.button("Export report…").clicked();
                 if ui.button("Open trash").clicked(){

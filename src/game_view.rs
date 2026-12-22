@@ -64,10 +64,17 @@ pub(super) struct View {
     batch_ready: Option<std::time::Instant>,
     batch_worker: Option<std::thread::JoinHandle<games_rustodian::batch::Outcomes>>,
     batch_control: games_rustodian::Control,
-    batch_results: games_rustodian::batch::Outcomes,
+    batch_results: Option<crate::Outcome>,
 }
 
 impl View {
+    pub(super) fn reset_after_scan(&mut self) {
+        *self = Self {
+            batch_results: self.batch_results.take(),
+            ..Default::default()
+        };
+    }
+
     pub(super) fn confirming(&self) -> bool {
         self.pending.is_some() || self.batch_open || self.batch_worker.is_some()
     }
@@ -84,31 +91,51 @@ impl View {
         {
             match self.batch_worker.take().unwrap().join() {
                 Ok(results) => {
-                    let removed: Vec<_> = results
-                        .iter()
-                        .filter(|(_, r)| r.is_ok())
-                        .map(|(p, _)| p.clone())
-                        .collect();
-                    batch::remove_completed(report, &removed);
+                    let mut outcome = crate::Outcome {
+                        unattempted: self
+                            .batch_selected
+                            .iter()
+                            .filter(|v| **v)
+                            .count()
+                            .saturating_sub(results.len()),
+                        ..Default::default()
+                    };
+                    for (path, result) in results {
+                        match result {
+                            Ok(()) => outcome.moved.push(path),
+                            Err(reason) => outcome.failed.entry(reason).or_default().push(path),
+                        }
+                    }
+                    batch::remove_completed(report, &outcome.moved);
                     prefs
                         .library
                         .snapshots
-                        .retain(|s| !removed.contains(&s.path));
-                    self.batch_results = results;
-                    self.batch_plan = None;
-                    self.batch_selected.clear();
+                        .retain(|s| !outcome.moved.contains(&s.path));
+                    self.batch_results = Some(outcome);
                 }
                 Err(_) => {
-                    self.open_error =
-                        Some("Batch cleanup worker stopped. Rescan before continuing.".into())
+                    self.batch_results = Some(crate::Outcome {
+                        interrupted: true,
+                        ..Default::default()
+                    });
                 }
             }
+            self.batch_plan = None;
+            self.batch_selected.clear();
         }
         if !self.batch_open && self.batch_worker.is_none() {
             return;
         }
         let response=egui::Modal::new(egui::Id::unique("batch-cleanup")).show(ui.ctx(),|ui|{
-            ui.set_max_width((ui.ctx().viewport_rect().width()-60.).clamp(250.,850.));
+            ui.set_width((ui.ctx().viewport_rect().width()-60.).clamp(250.,790.));
+            if let Some(result) = &self.batch_results {
+                result.banner(ui, |_|{});
+                ScrollArea::vertical().id_salt("batch-outcome")
+                    .max_height((ui.ctx().content_rect().height()-180.).clamp(50.,350.))
+                    .show(ui,|ui|result.details(ui));
+                if ui.add(crate::action(ui, "Back to games")).clicked(){ui.close();}
+                return;
+            }
             ScrollArea::vertical().id_salt("batch-dialog-scroll")
                 .max_height((ui.ctx().viewport_rect().height()-100.).max(200.)).show(ui,|ui|{
             ui.heading("Batch duplicate cleanup");
@@ -121,8 +148,8 @@ impl View {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
                 return;
             }
-            ui.label("Choose one copy to retain in each matching group. Preview applies to all non-ignored groups, including those outside the current search filter.");
-            ui.weak("Related editions, running games and overlapping paths are excluded. Existing Keep marks take priority.");
+            ui.colored_label(ui.visuals().warn_fg_color,"Includes all non-ignored groups, even those outside your filter.");
+            ui.strong("Choose which copy to keep");
             let mut changed=false;
             for (id,label,rule) in [
                 ("batch-primary","Keep by",&mut prefs.batch.primary),
@@ -148,13 +175,16 @@ impl View {
                 });
             }
             changed|=ui.checkbox(&mut prefs.batch.prefer_steam_record,"Prefer keeping the copy Steam lists").changed();
-            ui.weak("Order of preference is manual Keep, keep-launcher, remove-launcher, Steam record, primary rule, then tie breaker. Launcher preferences never remove the only connected copy.");
+            ui.collapsing("How preferences work",|ui|{
+                ui.label("Manual Keep marks take priority. Next come launcher preferences, Steam’s listed copy, the main rule and the tie breaker.");
+                ui.label("The only connected copy is protected. Related editions, running games and overlapping paths are skipped.");
+            });
             if changed {self.batch_plan=None;self.batch_ready=None;}
-            if ui.button("Generate preview").clicked(){
+            if ui.add(crate::action(ui,"Generate preview")).clicked(){
                 let plan=batch::plan(report,&prefs.batch,&prefs.keep,&prefs.hidden);
                 self.batch_selected=plan.removals.iter().map(|r|r.reason=="Same launcher ID").collect();
                 self.batch_plan=Some(plan);
-                self.batch_results.clear();
+
                 self.batch_ready=Some(std::time::Instant::now()+std::time::Duration::from_secs(3));
             }
             if let Some(plan)=&self.batch_plan {
@@ -167,7 +197,8 @@ impl View {
                 let bytes=plan.removals.iter().zip(&self.batch_selected).filter(|(_,s)|**s).filter_map(|(r,_)|r.bytes).fold(0u64,u64::saturating_add);
                 let unknown=plan.removals.iter().zip(&self.batch_selected).filter(|(r,s)|**s && r.bytes.is_none()).count();
                 ui.strong(format!("Selected {selected} of {} · {} measured · {unknown} sizes unknown", plan.removals.len(), size(bytes)));
-                ui.label("Entire selected game folders, including local saves and mods inside them, will move to the system trash. Back up what you need and close games and launchers. Launcher records may need repair afterward. Space is recovered after emptying trash.");
+                ui.colored_label(ui.visuals().warn_fg_color,"Entire folders will move to trash, including any saves and mods inside.");
+                ui.label("Back up saves and mods. Close games and launchers. You may need to repair launcher records afterward.");
                 ScrollArea::vertical().id_salt("batch-preview").max_height(230.).show(ui,|ui|{
                     for (item,selected) in plan.removals.iter().zip(&mut self.batch_selected){
                         ui.checkbox(selected,format!("{} · {} · {}",item.title,item.reason,item.bytes.map(size).unwrap_or_else(||"Size unknown".into())));
@@ -186,16 +217,6 @@ impl View {
                     self.batch_worker=Some(std::thread::spawn(move||batch::execute(items,&ctrl)));
                 }
             }
-            if !self.batch_results.is_empty(){
-                let ok=self.batch_results.iter().filter(|(_,r)|r.is_ok()).count();
-                ui.strong(format!("{ok} folders moved to trash · {} failed",self.batch_results.len()-ok));
-                ScrollArea::vertical().id_salt("batch-results").max_height(180.).show(ui,|ui|{
-                    for (path,result) in &self.batch_results{
-                        ui.label(format!("{} — {}",path.display(),result.as_ref().map(|_|"Moved to trash".to_string()).unwrap_or_else(|e|e.clone())));
-                    }
-                });
-                ui.weak("Restore folders from the system trash before emptying it. Rescan after restoring.");
-            }
             });
             if self.batch_worker.is_none() && ui.button("Close").clicked(){ui.close();}
         });
@@ -211,24 +232,27 @@ impl View {
         report: &mut DuplicateReport,
         prefs: &mut Preferences,
     ) {
+        if !self.batch_open {
+            crate::Outcome::notice(&mut self.batch_results, ui, &mut self.batch_open);
+        }
         let offline = report.games().filter(|g| g.info.offline).count();
         ui.horizontal_wrapped(|ui| {
-            ui.strong(format!(
-                "{} {} · {} connected · {offline} offline",
-                report.groups.len(),
-                if report.groups.len() == 1 {
-                    "group"
-                } else {
-                    "groups"
-                },
-                report.examined
-            ));
-            ui.weak("Use All games to compare sequels.");
+            crate::appearance::metric(ui, report.groups.len().to_string(), "match groups");
+            crate::appearance::metric(ui, report.examined.to_string(), "connected");
+            if offline > 0 {
+                crate::appearance::metric(ui, offline.to_string(), "offline");
+            }
+            if ui.add(crate::action(ui, "Batch cleanup…")).clicked() {
+                self.batch_open = true;
+                self.batch_results = None;
+                self.batch_plan = None;
+            }
         });
         ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.mode, Mode::Matches, "All matches");
             ui.selectable_value(&mut self.mode, Mode::Editions, "Related editions");
-            ui.selectable_value(&mut self.mode, Mode::Inventory, "All games");
+            ui.selectable_value(&mut self.mode, Mode::Inventory, "All games")
+                .on_hover_text("Include single installations and sequels");
             if self.mode != Mode::Inventory {
                 egui::ComboBox::from_id_salt("scope")
                     .selected_text(self.scope.text())
@@ -245,10 +269,6 @@ impl View {
                     .hint_text("Game, drive or launcher"),
             );
         });
-        if ui.button("Batch cleanup…").clicked() {
-            self.batch_open = true;
-            self.batch_plan = None;
-        }
         if let Some(error) = &self.open_error {
             ui.colored_label(ui.visuals().warn_fg_color, error);
         }
@@ -337,7 +357,7 @@ impl View {
                         ui.set_min_width(ui.available_width());
                         ui.horizontal_wrapped(|ui| {
                             ui.label(RichText::new(&group.title).strong().size(18.));
-                            ui.colored_label(ui.visuals().hyperlink_color, group.reason);
+                            ui.colored_label(if group.reason=="Same launcher ID"{ui.visuals().hyperlink_color}else{ui.visuals().warn_fg_color}, group.reason);
                             if ui.small_button("Ignore match").on_hover_text("Hide this combination until reset in Settings").clicked(){prefs.hidden.insert(keys);}
                         });
                         ui.horizontal_wrapped(|ui|{
@@ -390,7 +410,7 @@ impl View {
                     ui.image((tex.id(), egui::vec2(32., 46.)));
                 }
             }
-            ui.strong(&game.title);
+            ui.label(RichText::new(&game.title).size(16.).strong());
             ui.colored_label(ui.visuals().hyperlink_color, game.source);
             if let Some(bytes) = info.bytes {
                 ui.strong(format!(
@@ -414,10 +434,18 @@ impl View {
                     format!("Offline · seen {} days ago", days(info.last_seen)),
                 );
             } else if let Some(label) = game.evidence {
-                ui.label(label)
-                    .on_hover_text("Records may be stale. Verify in the launcher.");
+                ui.colored_label(
+                    if info.steam_target {
+                        ui.visuals().hyperlink_color
+                    } else {
+                        ui.visuals().text_color()
+                    },
+                    label,
+                )
+                .on_hover_text("Records may be stale. Verify in the launcher.");
             } else {
-                ui.weak("Launcher status unknown");
+                ui.weak("Unverified")
+                    .on_hover_text("No launcher record confirms which copy is active.");
             }
             if info.running {
                 ui.colored_label(ui.visuals().warn_fg_color, "Running at scan");
@@ -451,7 +479,7 @@ impl View {
             ] {
                 let date = games_rustodian::library::format_timestamp(timestamp)
                     .unwrap_or_else(|| "Unknown".into());
-                ui.small(format!("{label} · {date}")).on_hover_text(
+                ui.label(RichText::new(format!("{label} · {date}")).size(13.).weak()).on_hover_text(
                     "Filesystem folder dates, recorded at scan time. Copying or restoring can change them. Folder modification is not the game's last update date. Offline entries show the last recorded dates.",
                 );
             }
@@ -466,22 +494,55 @@ impl View {
             });
         }
         ui.weak(&path);
-        ui.horizontal_wrapped(|ui|{
-            if !info.offline && ui.small_button("Open containing folder").on_hover_text("Select this game folder in its parent directory").clicked(){
-                self.open_error=crate::reveal::containing_folder(&game.path).err().map(|e|format!("Could not reveal {path} — {e}"));
+        ui.horizontal_wrapped(|ui| {
+            if !info.offline
+                && ui
+                    .small_button("Open containing folder")
+                    .on_hover_text("Select this game folder in its parent directory")
+                    .clicked()
+            {
+                self.open_error = crate::reveal::containing_folder(&game.path)
+                    .err()
+                    .map(|e| format!("Could not reveal {path} — {e}"));
             }
-            if !info.offline && ui.small_button("Open folder").clicked(){
-                self.open_error=open_folder(&game.path).err().map(|e|format!("Could not open {path} — {e}"));
+            if !info.offline && ui.small_button("Open folder").clicked() {
+                self.open_error = open_folder(&game.path)
+                    .err()
+                    .map(|e| format!("Could not open {path} — {e}"));
             }
-            if ui.small_button("Copy path").clicked(){ui.ctx().copy_text(path)}
-            let mut keep=prefs.keep.contains(&key);
-            if ui.checkbox(&mut keep,"Keep").on_hover_text("Mark a preferred copy. This only affects estimates and the uninstall shortcut.").changed(){
-                if keep{prefs.keep.insert(key);}else{prefs.keep.remove(&key);}
+            if ui.small_button("Copy path").clicked() {
+                ui.ctx().copy_text(path)
             }
-            if !info.offline && game.source=="Steam" && let Some(id)=game.id.as_deref().and_then(|id|id.parse::<u32>().ok()){
-                if ui.small_button("View in Steam").clicked(){self.open_error=open::that_detached(format!("steam://nav/games/details/{id}")).err().map(|e|e.to_string());}
-                if !keep&&!info.running&&info.steam_target&&ui.small_button("Uninstall via Steam…").clicked(){
-                    self.pending=Some((id,game.title.clone(),game.path.clone()))
+            let mut keep = prefs.keep.contains(&key);
+            if ui
+                .checkbox(&mut keep, "Keep")
+                .on_hover_text(
+                    "Protect this copy from batch cleanup and hide its uninstall shortcut.",
+                )
+                .changed()
+            {
+                if keep {
+                    prefs.keep.insert(key);
+                } else {
+                    prefs.keep.remove(&key);
+                }
+            }
+            if !info.offline
+                && game.source == "Steam"
+                && let Some(id) = game.id.as_deref().and_then(|id| id.parse::<u32>().ok())
+            {
+                if ui.small_button("View in Steam").clicked() {
+                    self.open_error =
+                        open::that_detached(format!("steam://nav/games/details/{id}"))
+                            .err()
+                            .map(|e| e.to_string());
+                }
+                if !keep
+                    && !info.running
+                    && info.steam_target
+                    && ui.small_button("Uninstall via Steam…").clicked()
+                {
+                    self.pending = Some((id, game.title.clone(), game.path.clone()))
                 }
             }
         });

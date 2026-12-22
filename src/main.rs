@@ -10,7 +10,9 @@ use std::{
 
 mod appearance;
 mod export;
+mod outcome;
 mod panels;
+use outcome::Outcome;
 mod preferences;
 mod reveal;
 mod storage;
@@ -81,7 +83,12 @@ enum Tab {
 }
 
 enum Scan {
-    Installers(Report, Vec<Finding>, String, Vec<(u64, PathBuf, u64)>),
+    Installers(
+        Report,
+        Vec<Finding>,
+        Option<Outcome>,
+        Vec<(u64, PathBuf, u64)>,
+    ),
     Duplicates(
         DuplicateReport,
         Vec<Drive>,
@@ -100,6 +107,9 @@ struct App {
     config: Option<PathBuf>,
     control: Control,
     recycling: bool,
+    cleanup: Option<Outcome>,
+    cleanup_tab: Tab,
+    show_cleanup: bool,
     review_only: Vec<Finding>,
     pc_setup: bool,
     applied: extras::Rules,
@@ -163,7 +173,7 @@ impl App {
         }
         .into();
         self.worker = Some(thread::spawn(move || {
-            let mut failures = vec![];
+            let mut outcome = Outcome::default();
             let mut history = vec![];
             let running = if files.is_empty() {
                 Ok(vec![])
@@ -182,8 +192,15 @@ impl App {
                     _ => file.recycle(),
                 };
                 match result {
-                    Ok(()) => history.push((now(), file.path().to_owned(), file.bytes())),
-                    Err(e) => failures.push(format!("{} — {e}", file.path().display())),
+                    Ok(()) => {
+                        outcome.moved.push(file.path().to_owned());
+                        history.push((now(), file.path().to_owned(), file.bytes()));
+                    }
+                    Err(e) => outcome
+                        .failed
+                        .entry(e)
+                        .or_default()
+                        .push(file.path().to_owned()),
                 }
             }
             let mut report = games_rustodian::inspect(&paths, true, &ctrl);
@@ -205,13 +222,12 @@ impl App {
                     .warnings
                     .extend(extras::compare(&mut report.files, &mut extra.review, &ctrl))
             }
-            let status = if files.is_empty() {
-                "Scan complete".into()
-            } else {
-                format!("{} recycled · {} failed", history.len(), failures.len())
-            };
-            report.warnings.extend(failures);
-            Scan::Installers(report, extra.review, status, history)
+            Scan::Installers(
+                report,
+                extra.review,
+                (!files.is_empty()).then_some(outcome),
+                history,
+            )
         }));
     }
     fn compare_games(&mut self) {
@@ -237,21 +253,27 @@ impl App {
             return;
         }
         let result = self.worker.take().unwrap().join();
-        self.recycling = false;
+        let recycling = std::mem::take(&mut self.recycling);
         self.last_scan = now();
         if self.control.cancelled() {
             self.status = "Scan cancelled".into();
+            self.message = "Scan cancelled. Showing previous results.".into();
             if self.games.is_none() && matches!(self.tab, Tab::Duplicates | Tab::Storage) {
                 self.tab = Tab::Files
             }
             return;
         }
         match result {
-            Ok(Scan::Installers(report, review, status, history)) => {
+            Ok(Scan::Installers(report, review, cleanup, history)) => {
                 self.report = report;
                 self.applied = self.settings.rules.clone();
                 self.review_only = review;
-                self.status = status;
+                self.status = "Scan complete".into();
+                if let Some(result) = cleanup {
+                    self.cleanup_tab = self.tab;
+                    self.show_cleanup = result.needs_attention();
+                    self.cleanup = Some(result);
+                }
                 self.settings.history.extend(history);
                 if self.settings.history.len() > 2000 {
                     self.settings
@@ -282,10 +304,20 @@ impl App {
                 self.disks = disks;
                 self.settings.library = *opts;
                 self.status = "Scan complete".into();
-                self.game_view = game_view::View::default();
+                self.game_view.reset_after_scan();
             }
             Err(_) => {
                 self.status = "Scan interrupted".into();
+                if recycling {
+                    self.cleanup = Some(Outcome {
+                        interrupted: true,
+                        ..Default::default()
+                    });
+                    self.cleanup_tab = Tab::Files;
+                    self.show_cleanup = true;
+                } else {
+                    self.message = "Scan interrupted. Rescan to refresh these results.".into();
+                }
                 self.selected.fill(false);
                 self.games = None;
                 self.tab = Tab::Files;
@@ -295,9 +327,16 @@ impl App {
     }
     fn header(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Games Rustodian").size(23.).strong());
+            appearance::brand(ui);
+            if ui.available_width() > 510. {
+                ui.label(RichText::new("Games Rustodian").size(22.).strong());
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button("Rescan").clicked() {
+                if ui
+                    .button("Rescan")
+                    .on_hover_text("Refresh this view  ·  Ctrl+R")
+                    .clicked()
+                {
                     self.start(vec![]);
                 }
                 if ui.button("+ Add folder").clicked()
@@ -311,10 +350,7 @@ impl App {
                     self.start(vec![]);
                 }
                 if appearance::menu(ui, self.theme_path.as_deref()).is_err() {
-                    self.status = "Could not save theme".into();
-                }
-                if ui.available_width() > 115. {
-                    ui.add(Label::new(RichText::new(&self.status).weak()).truncate());
+                    self.message = "Could not save theme".into();
                 }
             });
         });
@@ -328,7 +364,8 @@ impl App {
         }
         let previous = self.tab;
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().button_padding.x = 8.;
+            ui.spacing_mut().button_padding.x = if ui.available_width() < 800. { 6. } else { 12. };
+            ui.spacing_mut().item_spacing.x = 5.;
             for (tab, title) in [
                 (Tab::Files, "Installers"),
                 (Tab::Pc, "PC cleanup"),
@@ -337,13 +374,21 @@ impl App {
                 (Tab::Folders, "Folders"),
                 (Tab::Settings, "Settings"),
             ] {
-                ui.selectable_value(&mut self.tab, tab, title);
+                let response =
+                    ui.selectable_value(&mut self.tab, tab, RichText::new(title).strong());
+                if self.tab == tab {
+                    let r = response.rect.shrink(4.);
+                    ui.painter().line_segment(
+                        [r.left_bottom(), r.right_bottom()],
+                        egui::Stroke::new(2., ui.visuals().hyperlink_color),
+                    );
+                }
             }
             if !self.report.warnings.is_empty() {
                 ui.selectable_value(
                     &mut self.tab,
                     Tab::Issues,
-                    RichText::new(format!("Issues {}", self.report.warnings.len()))
+                    RichText::new(format!("Scan issues ({})", self.report.warnings.len()))
                         .color(ui.visuals().warn_fg_color),
                 );
             }
@@ -359,6 +404,9 @@ impl App {
     }
     fn files(&mut self, ui: &mut Ui) {
         let pc = self.tab == Tab::Pc;
+        if self.tab == self.cleanup_tab && !self.show_cleanup {
+            Outcome::notice(&mut self.cleanup, ui, &mut self.show_cleanup);
+        }
         if pc && self.pc_options(ui) {
             return;
         }
@@ -386,19 +434,8 @@ impl App {
             });
             return;
         }
+        let count = items.clone().count();
         let total = items.map(Installer::bytes).fold(0u64, u64::saturating_add);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(
-                RichText::new(size(total))
-                    .size(21.)
-                    .color(ui.visuals().hyperlink_color),
-            );
-            ui.label(if pc {
-                "Review before recycling. Active downloads may still be needed."
-            } else {
-                "Keep prerequisites needed for first launch or offline repairs."
-            });
-        });
         let query = self.filter.trim().to_lowercase();
         let mut visible: Vec<_> = self
             .report
@@ -421,17 +458,47 @@ impl App {
             })
             .collect();
         ui.horizontal_wrapped(|ui| {
+            appearance::metric(
+                ui,
+                count.to_string(),
+                if count == 1 { "file" } else { "files" },
+            );
+            ui.separator();
+            appearance::metric(ui, size(total), "total");
+            if !query.is_empty() {
+                ui.separator();
+                appearance::metric(ui, visible.len().to_string(), "visible");
+            }
+            let help = if pc {
+                "Cached files can return. Keep downloads you may want to resume."
+            } else {
+                "Keep installers you need for first launch or offline repairs."
+            };
+            ui.menu_button("Review tips", |ui| {
+                ui.set_max_width(280.);
+                ui.label(help);
+            })
+            .response
+            .on_hover_text(help);
+        });
+        ui.horizontal_wrapped(|ui| {
             ui.add(
                 egui::TextEdit::singleline(&mut self.filter)
-                    .hint_text("Filter files or identical #")
-                    .desired_width((ui.available_width() - 355.).clamp(95., 310.)),
+                    .hint_text("Search files, paths or types")
+                    .desired_width((ui.available_width() - 345.).clamp(90., 440.)),
             );
-            if ui.button("Select visible").clicked() {
+            if ui
+                .add_enabled(!visible.is_empty(), Button::new("Select visible"))
+                .clicked()
+            {
                 for (i, _) in &visible {
                     self.selected[*i] = true;
                 }
             }
-            if ui.button("Clear all").clicked() {
+            if ui
+                .add_enabled(self.selected.contains(&true), Button::new("Clear all"))
+                .clicked()
+            {
                 self.selected.fill(false);
             }
             ui.checkbox(&mut self.settings.group_files, "Group by type");
@@ -442,13 +509,37 @@ impl App {
         if visible.is_empty() {
             ui.label("No files match your filter.");
         }
+        let columns = ui.available_width() >= 790.;
+        if columns && !visible.is_empty() {
+            ui.horizontal(|ui| {
+                ui.add_space(48.);
+                let width = ui.available_width() - 464.;
+                for (label, space) in [
+                    ("FILE AND LOCATION", width),
+                    ("TYPE", 150.),
+                    ("AGE", 64.),
+                    ("SIZE", 85.),
+                ] {
+                    ui.allocate_ui(egui::vec2(space, 15.), |ui| {
+                        ui.set_min_width(space);
+                        ui.label(RichText::new(label).size(11.).weak().strong());
+                    });
+                }
+            });
+        }
         ScrollArea::vertical()
             .id_salt("results")
             .show_rows(ui, 56., visible.len(), |ui, rows| {
                 for row in rows {
                     let (i, file) = visible[row];
                     ui.push_id(i, |ui| {
-                        if installer_row(ui, file, &mut self.selected[i], &mut self.message) {
+                        if installer_row(
+                            ui,
+                            file,
+                            &mut self.selected[i],
+                            &mut self.message,
+                            columns,
+                        ) {
                             self.settings.ignored.insert(file.path().to_owned());
                             self.selected[i] = false;
                             self.pending_save = true;
@@ -491,9 +582,9 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.label(RichText::new(&self.status).color(ui.visuals().hyperlink_color));
                 if self.tab == Tab::Duplicates {
-                    ui.label("Verify the launcher location and saves before uninstalling.");
+                    ui.weak("Check your saves and launcher before uninstalling.");
                 } else {
-                    ui.label("Ctrl+R  Rescan     ·     Ctrl+E  Export report");
+                    ui.weak("Ctrl+R  Rescan     ·     Ctrl+E  Export report");
                 }
             });
             return;
@@ -511,7 +602,16 @@ impl App {
             .map(Installer::bytes)
             .fold(0, u64::saturating_add);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(format!("{count} selected   ·   {}", size(bytes))).strong());
+            if count == 0 {
+                ui.weak("Select files to review");
+            } else {
+                ui.strong(format!("{count} selected"));
+                ui.label(
+                    RichText::new(size(bytes))
+                        .size(18.)
+                        .color(ui.visuals().hyperlink_color),
+                );
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add_enabled(count > 0, action(ui, "Review selection"))
@@ -521,6 +621,30 @@ impl App {
                 }
             });
         });
+    }
+
+    fn cleanup_dialog(&mut self, ctx: &egui::Context) {
+        let Some(result) = &self.cleanup else { return };
+        let modal = egui::Modal::new(egui::Id::unique("cleanup-summary"))
+            .frame(
+                Frame::popup(&ctx.global_style())
+                    .inner_margin(18)
+                    .corner_radius(12),
+            )
+            .show(ctx, |ui| {
+                ui.set_width((ctx.content_rect().width() - 64.).clamp(260., 570.));
+                result.banner(ui, |_| {});
+                ScrollArea::vertical()
+                    .id_salt("error-details")
+                    .max_height((ctx.content_rect().height() - 190.).clamp(50., 320.))
+                    .show(ui, |ui| result.details(ui));
+                if ui.add(action(ui, "Back to results")).clicked() {
+                    ui.close();
+                }
+            });
+        if modal.should_close() {
+            self.show_cleanup = false;
+        }
     }
 
     fn confirm(&mut self, ctx: &egui::Context) {
@@ -536,13 +660,12 @@ impl App {
                     .fold(0, u64::saturating_add);
                 let noun = if count == 1 { "file" } else { "files" };
                 ui.heading(format!("Recycle {count} {noun} ({})?", size(bytes)));
-                ui.label(concat!(
-                    "Close games and launchers first. You can restore files from ",
-                    "the trash until you empty it to free the space."
-                ));
                 ui.colored_label(
                     ui.visuals().warn_fg_color,
-                    "Recycling removes these files from their current folders.",
+                    "Close affected apps first. Check for downloads you still need.",
+                );
+                ui.label(
+                    "Files leave their folders. You can restore them until you empty the trash.",
                 );
                 ScrollArea::vertical()
                     .max_height((ctx.content_rect().height() - 214.).clamp(42., 200.))
@@ -570,17 +693,26 @@ impl App {
     fn draw(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.poll();
-        if self.worker.is_none() {
+        if self.worker.is_none() && !self.show_cleanup {
             self.timers(&ctx);
         }
         if self.worker.is_some() {
             egui::CentralPanel::default().show(ui, |ui| {
-                ui.add_space(ui.available_height() * 0.33);
+                ui.add_space(ui.available_height() * 0.27);
                 ui.vertical_centered(|ui| {
+                    ui.spinner();
                     ui.heading(&self.status);
                     let (n, p) = self.control.status();
-                    ui.label(format!("{n} locations checked"));
-                    ui.add(Label::new(p).truncate());
+                    if self.recycling && n == 0 {
+                        ui.label("Moving selected files to trash…");
+                    } else {
+                        ui.label(
+                            RichText::new(format!("{n} locations checked"))
+                                .color(ui.visuals().hyperlink_color),
+                        );
+                        ui.add(Label::new(RichText::new(&p).weak()).truncate())
+                            .on_hover_text(p);
+                    }
                     if !self.recycling {
                         if ui
                             .button(if self.control.paused() {
@@ -601,7 +733,11 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(80));
             return;
         }
-        let padding = if self.tab == Tab::Duplicates { 10 } else { 16 };
+        let padding = if ctx.content_rect().height() < 550. {
+            7
+        } else {
+            12
+        };
         egui::Panel::bottom("selection")
             .frame(
                 Frame::NONE
@@ -610,7 +746,13 @@ impl App {
             )
             .show(ui, |ui| self.footer(ui));
         egui::CentralPanel::default()
-            .frame(Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(22))
+            .frame(Frame::NONE.fill(ui.visuals().panel_fill).inner_margin(
+                if ctx.content_rect().height() < 550. {
+                    10
+                } else {
+                    20
+                },
+            ))
             .show(ui, |ui| {
                 self.header(ui);
                 match self.tab {
@@ -625,6 +767,7 @@ impl App {
                     Tab::Folders => self.folders(ui),
                     Tab::Issues => {
                         ScrollArea::vertical().id_salt("issues").show(ui, |ui| {
+                            ui.heading("Scan issues");
                             for message in &self.report.warnings {
                                 ui.label(message);
                                 ui.separator();
@@ -645,7 +788,9 @@ impl App {
         {
             self.save()
         }
-        if !self.review.is_empty() {
+        if self.show_cleanup {
+            self.cleanup_dialog(&ctx);
+        } else if !self.review.is_empty() {
             self.confirm(&ctx);
         }
         if self.worker.is_some() {
@@ -667,7 +812,13 @@ fn shares_install(file: &Installer, exe: &std::path::Path) -> bool {
     };
     exe.starts_with(path_key(game))
 }
-fn installer_row(ui: &mut Ui, file: &Installer, selected: &mut bool, message: &mut String) -> bool {
+fn installer_row(
+    ui: &mut Ui,
+    file: &Installer,
+    selected: &mut bool,
+    message: &mut String,
+    columns: bool,
+) -> bool {
     let mut ignore = false;
     let path = file.path().display().to_string();
     let name = file
@@ -679,12 +830,20 @@ fn installer_row(ui: &mut Ui, file: &Installer, selected: &mut bool, message: &m
         .identical
         .map(|i| format!("Identical #{i}  ·  "))
         .unwrap_or_default();
-    let title = format!(
-        "{identical}{name}   ·   {}   ·   {}   ·   {}d",
-        file.kind,
-        file.source,
-        file.age_days()
-    );
+    let source = if file.source == "PC" {
+        String::new()
+    } else {
+        format!("  ·  {}", file.source)
+    };
+    let title = if columns {
+        format!("{identical}{name}{source}")
+    } else {
+        format!(
+            "{identical}{name}{source}  ·  {}  ·  {}d",
+            file.kind,
+            file.age_days()
+        )
+    };
     let reason = extras::CATEGORIES
         .iter()
         .find(|c| c.name() == file.kind)
@@ -692,33 +851,47 @@ fn installer_row(ui: &mut Ui, file: &Installer, selected: &mut bool, message: &m
         .unwrap_or(
             "Known prerequisite filename in an installer directory. May be required for setup.",
         );
+    let accent = ui.visuals().hyperlink_color;
+    let fill = ui.visuals().window_fill;
     Frame::NONE
-        .fill(ui.visuals().window_fill)
-        .corner_radius(6)
+        .fill(if *selected {
+            fill.lerp_to_gamma(accent, 0.12)
+        } else {
+            fill
+        })
+        .corner_radius(7)
         .inner_margin(8)
         .show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.set_min_height(40.);
             ui.horizontal(|ui| {
                 ui.checkbox(selected, "").on_hover_text(&path);
+                let width = ui.available_width() - if columns { 456. } else { 203. };
                 ui.allocate_ui_with_layout(
-                    egui::vec2(ui.available_width() - 215., 40.),
+                    egui::vec2(width.max(45.), 40.),
                     egui::Layout::top_down(egui::Align::Min),
                     |ui| {
+                        ui.set_min_width(width.max(45.));
                         ui.spacing_mut().item_spacing.y = 3.;
-                        ui.add(Label::new(RichText::new(&title).strong()).truncate())
+                        ui.add(Label::new(RichText::new(&title).size(15.).strong()).truncate())
                             .on_hover_text(format!("{title}\n{reason}"));
-                        ui.add(
-                            Label::new(
-                                RichText::new(&path)
-                                    .size(13.)
-                                    .color(ui.visuals().weak_text_color()),
-                            )
-                            .truncate(),
-                        )
-                        .on_hover_text(&path);
+                        ui.add(Label::new(RichText::new(&path).size(13.).weak()).truncate())
+                            .on_hover_text(&path);
                     },
                 );
+                if columns {
+                    ui.allocate_ui(egui::vec2(150., 36.), |ui| {
+                        ui.set_min_width(150.);
+                        ui.add(Label::new(file.kind).truncate())
+                            .on_hover_text(reason);
+                    });
+                    ui.allocate_ui(egui::vec2(64., 36.), |ui| {
+                        ui.set_min_width(64.);
+                        ui.weak(format!("{}d", file.age_days()))
+                            .on_hover_text("Days since the file was modified");
+                    });
+                }
+                ui.label(RichText::new(size(file.bytes())).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ignore = ui
                         .small_button("Ignore")
@@ -732,7 +905,6 @@ fn installer_row(ui: &mut Ui, file: &Installer, selected: &mut bool, message: &m
                     {
                         *message = e.to_string();
                     }
-                    ui.label(RichText::new(size(file.bytes())).color(ui.visuals().hyperlink_color));
                 });
             });
         });
@@ -1049,5 +1221,95 @@ mod tests {
         assert!(app.review.is_empty());
         assert!(app.worker.is_none());
         assert_eq!(fs::read_dir(dir).unwrap().count(), 2);
+    }
+    fn finish_scan(app: &mut App, cleanup: Option<Outcome>) {
+        app.worker = Some(thread::spawn(move || {
+            Scan::Installers(Report::default(), vec![], cleanup, vec![])
+        }));
+        while !app.worker.as_ref().unwrap().is_finished() {
+            thread::yield_now();
+        }
+        app.poll();
+    }
+
+    #[test]
+    fn repeated_errors_open_once_and_remain_available_after_a_rescan() {
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let mut app = App {
+            tab: Tab::Pc,
+            ..Default::default()
+        };
+        app.settings.rules.enabled.push(extras::Category::Cache);
+        let reason = "The parameter is incorrect. (0x80070057)";
+        let mut outcome = Outcome::default();
+        for i in 0..2204 {
+            outcome
+                .failed
+                .entry(reason.into())
+                .or_default()
+                .push(format!("Cache/f_{i:06}").into());
+        }
+        finish_scan(&mut app, Some(outcome));
+        assert!(app.show_cleanup);
+        frame(&ctx, &mut app, vec![]);
+        let labels = frame(&ctx, &mut app, vec![]);
+        assert_eq!(labels.iter().filter(|(s, _)| s == reason).count(), 1);
+        assert!(
+            labels
+                .iter()
+                .any(|(s, _)| s.contains("0 moved to trash") && s.contains("2204 failed"))
+        );
+        click(&ctx, &mut app, "Back to results");
+        assert!(!app.show_cleanup);
+        finish_scan(&mut app, None);
+        let labels = frame(&ctx, &mut app, vec![]);
+        assert!(labels.iter().any(|(s, _)| s == "Cleanup failed"));
+        assert!(!app.show_cleanup);
+        click(&ctx, &mut app, "View details");
+        assert!(app.show_cleanup);
+        frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, "Back to results");
+        frame(&ctx, &mut app, vec![]);
+        click(&ctx, &mut app, "Dismiss");
+        assert!(app.cleanup.is_none());
+    }
+
+    #[test]
+    fn partial_cleanup_demands_attention_and_success_replaces_stale_failure() {
+        let ctx = egui::Context::default();
+        configure(&ctx);
+        let mut app = App::default();
+        let mut result = Outcome::default();
+        result.moved.push("a".into());
+        result
+            .failed
+            .insert("Permission denied".into(), vec!["b".into()]);
+        finish_scan(&mut app, Some(result));
+        assert!(app.show_cleanup);
+        frame(&ctx, &mut app, vec![]);
+        let labels = frame(&ctx, &mut app, vec![]);
+        assert!(
+            labels
+                .iter()
+                .any(|(s, _)| s == "Cleanup partially completed")
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|(s, _)| s.contains("1 moved to trash") && s.contains("1 failed"))
+        );
+        click(&ctx, &mut app, "Back to results");
+        finish_scan(
+            &mut app,
+            Some(Outcome {
+                moved: vec!["b".into()],
+                ..Default::default()
+            }),
+        );
+        let labels = frame(&ctx, &mut app, vec![]);
+        assert!(!app.show_cleanup);
+        assert!(labels.iter().any(|(s, _)| s == "Cleanup complete"));
+        assert!(!labels.iter().any(|(s, _)| s.contains("failed")));
     }
 }

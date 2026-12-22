@@ -2,6 +2,8 @@
 
 **Reclaim your space. Keep your games.**
 
+> **1.0.2-preview.1** fixes Windows recycling for paths with mixed slashes and [groups cleanup failures by cause](GUIDE.md#cleanup-results). The download buttons below point to stable 1.0.1.
+
 <a href="https://github.com/chad78/SteamCleaner/releases/download/1.0.1/Games-Rustodian-1.0.1-Windows-x64.zip"><img src="docs/download-windows.png" width="300" alt="Download for Windows x64 (ZIP)"></a> <a href="https://github.com/chad78/SteamCleaner/releases/download/1.0.1/Games-Rustodian-1.0.1-Linux-x64.tar.gz"><img src="docs/download-linux.png" width="300" alt="Download for Linux x64 (tar.gz)"></a>
 
 **Desktop app only** · [Windows x64 EXE](https://github.com/chad78/SteamCleaner/releases/download/1.0.1/games-rustodian.exe) · [Linux x64 executable](https://github.com/chad78/SteamCleaner/releases/download/1.0.1/games-rustodian)

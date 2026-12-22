@@ -94,28 +94,37 @@ impl App {
         }
         ScrollArea::vertical().id_salt("storage").show(ui,|ui|{
             ui.horizontal_wrapped(|ui|{
-                ui.heading(format!("{} games  ·  {} measured",games.len(),size(total)));
+                appearance::metric(ui,games.len().to_string(),"connected");
+                ui.separator();
+                appearance::metric(ui,size(total),"measured");
+                ui.separator();
                 if ui.small_button("Drive status").clicked()&&self.health.is_none(){health=true}
                 if ui.small_button("Move games").on_hover_text("Open Steam storage settings").clicked()
                     && let Err(e)=open::that_detached("steam://open/settings/storage"){self.message=e.to_string()}
             });
-            ui.weak("Connected folders only. Shared files may count twice. Use the launcher to move games.");
+            if !self.disks.is_empty(){ui.heading("Drive space").on_hover_text("Connected folders only. Shared files may count twice.");}
             if !self.health_text.is_empty(){ui.monospace(&self.health_text);}
             for drive in &self.disks{
                 let used=1.-drive.free as f32/drive.total as f32;
                 let key=drive.root.display().to_string();
-                ui.label(format!("{}  ·  {} free of {}  ·  {} in games",drive.label,size(drive.free),size(drive.total),size(*by_volume.get(&key).unwrap_or(&0))));
-                ui.add(egui::ProgressBar::new(used).desired_height(7.));
+                ui.horizontal_wrapped(|ui|{
+                    ui.strong(&drive.label);
+                    ui.label(format!("{} free of {}",size(drive.free),size(drive.total)));
+                    ui.weak(format!("{} in games",size(*by_volume.get(&key).unwrap_or(&0))));
+                    if used>0.9{ui.colored_label(ui.visuals().warn_fg_color,"Low space");}
+                });
+                ui.add(egui::ProgressBar::new(used).desired_height(7.).fill(if used>0.9{ui.visuals().warn_fg_color}else{ui.visuals().hyperlink_color}));
             }
             if !report.warnings.is_empty(){ui.colored_label(ui.visuals().warn_fg_color,"Scan incomplete. See Duplicate games for details.");}
             if total>0{
+                ui.heading("Games by launcher");
                 ui.horizontal_wrapped(|ui|{
                     for (name,bytes) in by_source{if ui.small_button(format!("{name}  {}",size(bytes))).clicked(){self.storage_filter=name.into();}}
                 });
                 let tiles:Vec<_>=games.iter().copied().filter(|g|g.info.bytes.unwrap_or_default()>0).take(100).collect();
                 let (rect,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),155.),egui::Sense::hover());
                 map(ui,rect,&tiles,tiles.iter().map(|g|g.info.bytes.unwrap_or_default() as f32).sum(),&mut self.storage_filter);
-                ui.weak("Select a tile to filter the list. The map shows up to 100 largest installations.");
+                ui.weak("Select a tile to filter the list.").on_hover_text("The map shows up to 100 installations. The list includes all matching games.");
             }else{ui.label("Enable folder measurement in Settings and rescan for the size map.");}
             ui.collapsing("Size history for connected libraries",|ui|{
                 for (t,b) in self.settings.totals.iter().rev(){ui.label(format!("{} days ago  ·  {}",library::days(*t),size(*b)));}

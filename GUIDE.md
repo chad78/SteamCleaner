@@ -1,8 +1,8 @@
 # Games Rustodian user guide
 
-Version 1.0.1 for Windows and Linux x64
+Version 1.0.2-preview.1 for Windows and Linux x64
 
-[Download Games Rustodian](https://github.com/chad78/SteamCleaner/releases/tag/1.0.1) · [Overview](README.md) · [License](LICENSE)
+[Download stable 1.0.1](https://github.com/chad78/SteamCleaner/releases/tag/1.0.1) · [Overview](README.md) · [License](LICENSE)
 
 Extract the package or download an individual executable. On Linux, make standalone downloads executable with `chmod +x games-rustodian` or `chmod +x rustodian-scan`. The desktop app and the read-only scanner are written in Rust. Both run locally. Back up important saves and mods before making changes to an installation.
 
@@ -11,12 +11,20 @@ Extract the package or download an individual executable. On Linux, make standal
 Choose **System**, **Light** or **Dark** from the **Theme** menu at the top of the window. System follows your desktop appearance by default. Games Rustodian remembers your choice between launches.
 
 1. Run `games-rustodian.exe` on Windows or `games-rustodian` on Linux as your regular user. Open **Folders** to check the scan locations. **Add folder** accepts a game, a library of games, a Steam installation or an installer folder. Games Rustodian remembers these folders. Choose **Forget** to stop including one manually. Automatically discovered paths can still appear.
-2. Check **Issues** if present. Unavailable folders or invalid manifests can leave the results incomplete. Use **Rescan** after changing a library.
+2. Check **Scan issues** if present. Unavailable folders or invalid manifests can leave the results incomplete. Use **Rescan** after changing a library.
 3. Review the largest files first. Filter by path, launcher or installer type. **Select visible** adds the matches to your selection. **Clear all** clears it across filters.
 4. Close games, launchers and affected applications. Choose **Review selection** to see every selected path, including hidden matches. **Cancel** leaves the files untouched. **Move to trash** runs the cleanup and scans again.
 5. Start your games before emptying the bin. Restore any needed files using the operating system. The displayed sizes are file lengths. Disk space is recovered only after the items leave the trash.
 
 Keep installers for games that have yet to run or need offline repair. A matching name cannot establish whether a file is still needed. Launchers may restore the files on verification or update. Windows may deny changes to protected installations. Games Rustodian reports failures and has no permanent-delete fallback.
+
+## Cleanup results
+
+If an item fails, a summary opens automatically. **Cleanup failed** means no items moved to trash. **Cleanup partially completed** means some moved and others failed. A stopped batch also shows how many folders were never attempted. If cleanup was interrupted and the outcome is unknown, check the system trash and rescan before continuing.
+
+Repeated errors appear together with a count, suggested next step and sample path. Expand **Affected paths** to see the group. **Copy error** copies the count and message. **Copy paths** includes local folder names, which may contain personal information.
+
+Close the summary to return to your results. Choose **View details** on the banner to reopen it after a rescan. **Dismiss** clears the banner. Summary details stay in memory during this session. **Scan issues** lists problems reading the current scan separately.
 
 ## PC cleanup
 
