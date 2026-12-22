@@ -24,6 +24,7 @@ fn select(path: &Path) -> bool {
         Win32::{System::Com::*, UI::Shell::*},
         core::PCWSTR,
     };
+    let path: std::path::PathBuf = path.components().collect();
     let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: wide is terminated and lives through the parse. With no child
     // array the Shell selects the item identified by this absolute PIDL.

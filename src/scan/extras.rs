@@ -137,6 +137,8 @@ fn locations(libraries: &[(String, PathBuf)]) -> Vec<(Category, PathBuf)> {
     let mut v = vec![];
     let mut add = |c, path: PathBuf| {
         if path.is_absolute() && path.parent().is_some() {
+            #[cfg(windows)]
+            let path = path.components().collect();
             v.push((c, path))
         }
     };

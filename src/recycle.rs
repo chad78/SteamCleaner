@@ -16,6 +16,8 @@ pub fn move_to_trash(path: &Path) -> Result<(), String> {
         }
     }
 
+    // The Shell can reject mixed separators (E_INVALIDARG) even when Rust opened the file.
+    let path: std::path::PathBuf = path.components().collect();
     let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
     // SAFETY: COM calls stay on this worker. The path is a checked local file
     // and its nul-terminated buffer lives through the synchronous shell calls.
