@@ -513,7 +513,7 @@ impl App {
         if columns && !visible.is_empty() {
             ui.horizontal(|ui| {
                 ui.add_space(48.);
-                let width = ui.available_width() - 464.;
+                let width = ui.available_width() - 490.;
                 for (label, space) in [
                     ("FILE AND LOCATION", width),
                     ("TYPE", 150.),
@@ -690,6 +690,30 @@ impl App {
         }
     }
 
+    fn page(&mut self, ui: &mut Ui) {
+        self.header(ui);
+        match self.tab {
+            Tab::Files | Tab::Pc => self.files(ui),
+            Tab::Settings => self.settings_panel(ui),
+            Tab::Storage => self.storage(ui),
+            Tab::Duplicates => {
+                if let Some(games) = &mut self.games {
+                    self.game_view.show(ui, games, &mut self.settings);
+                }
+            }
+            Tab::Folders => self.folders(ui),
+            Tab::Issues => {
+                ScrollArea::vertical().id_salt("issues").show(ui, |ui| {
+                    ui.heading("Scan issues");
+                    for message in &self.report.warnings {
+                        ui.label(message);
+                        ui.separator();
+                    }
+                });
+            }
+        }
+    }
+
     fn draw(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         self.poll();
@@ -754,26 +778,16 @@ impl App {
                 },
             ))
             .show(ui, |ui| {
-                self.header(ui);
-                match self.tab {
-                    Tab::Files | Tab::Pc => self.files(ui),
-                    Tab::Settings => self.settings_panel(ui),
-                    Tab::Storage => self.storage(ui),
-                    Tab::Duplicates => {
-                        if let Some(games) = &mut self.games {
-                            self.game_view.show(ui, games, &mut self.settings);
-                        }
-                    }
-                    Tab::Folders => self.folders(ui),
-                    Tab::Issues => {
-                        ScrollArea::vertical().id_salt("issues").show(ui, |ui| {
-                            ui.heading("Scan issues");
-                            for message in &self.report.warnings {
-                                ui.label(message);
-                                ui.separator();
-                            }
+                if ui.available_height() < 410. || ui.available_width() < 580. {
+                    let content_height = ui.available_height().max(498.);
+                    ScrollArea::vertical()
+                        .id_salt(("compact", self.tab as u8))
+                        .show(ui, |ui| {
+                            ui.set_height(content_height);
+                            self.page(ui);
                         });
-                    }
+                } else {
+                    self.page(ui);
                 }
             });
         if self.pending_save
@@ -866,7 +880,7 @@ fn installer_row(
             ui.set_min_height(40.);
             ui.horizontal(|ui| {
                 ui.checkbox(selected, "").on_hover_text(&path);
-                let width = ui.available_width() - if columns { 456. } else { 203. };
+                let width = ui.available_width() - if columns { 482. } else { 229. };
                 ui.allocate_ui_with_layout(
                     egui::vec2(width.max(45.), 40.),
                     egui::Layout::top_down(egui::Align::Min),

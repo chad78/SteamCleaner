@@ -85,13 +85,21 @@ impl Outcome {
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(24., 24.), egui::Sense::hover());
                     ui.painter().circle_filled(rect.center(), 11., accent);
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        if self.needs_attention() { "!" } else { "✓" },
-                        egui::FontId::proportional(17.),
-                        ui.visuals().panel_fill,
-                    );
+                    let ink = ui.visuals().panel_fill;
+                    if self.needs_attention() {
+                        ui.painter().text(
+                            rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            "!",
+                            egui::FontId::proportional(17.),
+                            ink,
+                        );
+                    } else {
+                        let tick = [(-5., 0.), (-1., 4.), (6., -4.)]
+                            .map(|(x, y)| rect.center() + egui::vec2(x, y));
+                        ui.painter()
+                            .add(egui::Shape::line(tick.to_vec(), egui::Stroke::new(2., ink)));
+                    }
                     ui.label(RichText::new(self.title()).size(19.).strong().color(accent));
                     ui.label(RichText::new(self.summary()).size(15.).strong());
                     controls(ui);
