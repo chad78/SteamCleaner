@@ -222,3 +222,45 @@ fn recycle_disposable_windows_game_folder() {
     plan.removals[0].recycle().unwrap();
     assert!(a.join("game.exe").exists() && a.join("saves/slot.sav").exists() && !b.exists());
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "Run on a disposable Windows runner with a Recycle Bin"]
+fn recycle_disposable_windows_cache_with_mixed_separators() {
+    use games_rustodian::{
+        Control,
+        extras::{Category, Rules, scan},
+    };
+    use std::time::{Duration, SystemTime};
+    let temp = tempdir().unwrap();
+    let dir = temp
+        .path()
+        .join("Microsoft/Edge/User Data/Default/Cache/Cache_Data");
+    fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("sample.cache");
+    let keep = dir.join("index");
+    fs::write(&keep, b"keep").unwrap();
+    fs::write(&file, b"Games Rustodian test").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(SystemTime::now() - Duration::from_secs(82 * 86400))
+        .unwrap();
+    let rules = Rules {
+        enabled: vec![Category::Cache],
+        custom: vec![(Category::Cache, dir)],
+        age: 30,
+        minimum_mib: 0,
+    };
+    let results = scan(&rules, &[], &Control::default());
+    let target = results
+        .report
+        .files
+        .iter()
+        .find(|f| f.path() == file)
+        .unwrap();
+    target.recycle().unwrap();
+    assert!(!file.exists());
+    assert_eq!(fs::read(keep).unwrap(), b"keep");
+}
