@@ -1,8 +1,8 @@
 # Games Rustodian user guide
 
-Version 1.0.2-preview.1 for Windows and Linux x64
+Version 1.0.2 for Windows and Linux x64
 
-[Download stable 1.0.1](https://github.com/chad78/SteamCleaner/releases/tag/1.0.1) · [Overview](README.md) · [License](LICENSE)
+[Download Games Rustodian](https://github.com/chad78/SteamCleaner/releases/tag/1.0.2) · [Overview](README.md) · [License](LICENSE)
 
 Extract the package or download an individual executable. On Linux, make standalone downloads executable with `chmod +x games-rustodian` or `chmod +x rustodian-scan`. The desktop app and the read-only scanner are written in Rust. Both run locally. Back up important saves and mods before making changes to an installation.
 
@@ -116,7 +116,7 @@ In **Settings**, turn on **Remember games on disconnected drives** and scan **Du
 
 Windows registry and ProgramData discovery are Windows-only. Folder probes and supported local client configurations also work on Linux. **Folders → Add library** lets you choose a launcher explicitly, including Game Jolt and itch.io. These labels describe a library and cannot establish launcher registration. Launchers can change formats or omit install locations. Use the actual local game folder for an unrecognized installation. Selecting a Steam installation also reads its library list.
 
-The scanner looks for known DirectX, Visual C++, Unreal Engine, .NET, PhysX, XNA and OpenAL installer names under recognized installer directories. It includes selected DirectX cabinets only alongside `DXSETUP.exe`. See [the matching rules](https://github.com/chad78/SteamCleaner/blob/1.0.1/src/scan.rs). Scans are depth-limited and don't create folders. Steamworks Shared, Proton runtimes, protected game locations and common saves, mods and workshop directories are excluded. The old broad matches for executable files, shared libraries and Ren'Py platform files have been retired.
+The scanner looks for known DirectX, Visual C++, Unreal Engine, .NET, PhysX, XNA and OpenAL installer names under recognized installer directories. It includes selected DirectX cabinets only alongside `DXSETUP.exe`. See [the matching rules](https://github.com/chad78/SteamCleaner/blob/1.0.2/src/scan.rs). Scans are depth-limited and don't create folders. Steamworks Shared, Proton runtimes, protected game locations and common saves, mods and workshop directories are excluded. The old broad matches for executable files, shared libraries and Ren'Py platform files have been retired.
 
 The app skips symlinks and Windows reparse points. It rechecks the path, file type, size and timestamps immediately before recycling. Use trusted game folders and avoid concurrent changes. The final filesystem check and the system trash operation are separate steps.
 
@@ -149,4 +149,4 @@ cargo test --locked --all-targets
 cargo build --locked --release --bins
 ```
 
-Executables land in `target/release`. To build just the terminal scanner, use `cargo build --locked --release --no-default-features --bin rustodian-scan`. The [build workflow](https://github.com/chad78/SteamCleaner/blob/1.0.1/.github/workflows/build.yml) checks Windows and Linux and packages binaries as workflow artifacts.
+Executables land in `target/release`. To build just the terminal scanner, use `cargo build --locked --release --no-default-features --bin rustodian-scan`. The [build workflow](https://github.com/chad78/SteamCleaner/blob/1.0.2/.github/workflows/build.yml) checks Windows and Linux and packages binaries as workflow artifacts.

@@ -2,26 +2,26 @@
 
 **Reclaim your space. Keep your games.**
 
-> **1.0.2-preview.1** fixes Windows recycling for paths with mixed slashes and [groups cleanup failures by cause](GUIDE.md#cleanup-results). The download buttons below point to stable 1.0.1.
+**New in 1.0.2** — Windows recycling handles paths with mixed slashes. [Cleanup results](GUIDE.md#cleanup-results) show prominent outcome banners and group repeated errors. Refreshed file lists and settings make results and actions easier to find.
 
-<a href="https://github.com/chad78/SteamCleaner/releases/download/1.0.1/Games-Rustodian-1.0.1-Windows-x64.zip"><img src="docs/download-windows.png" width="300" alt="Download for Windows x64 (ZIP)"></a> <a href="https://github.com/chad78/SteamCleaner/releases/download/1.0.1/Games-Rustodian-1.0.1-Linux-x64.tar.gz"><img src="docs/download-linux.png" width="300" alt="Download for Linux x64 (tar.gz)"></a>
+<a href="https://github.com/chad78/SteamCleaner/releases/download/1.0.2/Games-Rustodian-1.0.2-Windows-x64.zip"><img src="docs/download-windows.png" width="300" alt="Download for Windows x64 (ZIP)"></a> <a href="https://github.com/chad78/SteamCleaner/releases/download/1.0.2/Games-Rustodian-1.0.2-Linux-x64.tar.gz"><img src="docs/download-linux.png" width="300" alt="Download for Linux x64 (tar.gz)"></a>
 
-**Desktop app only** · [Windows x64 EXE](https://github.com/chad78/SteamCleaner/releases/download/1.0.1/games-rustodian.exe) · [Linux x64 executable](https://github.com/chad78/SteamCleaner/releases/download/1.0.1/games-rustodian)
+**Desktop app only** · [Windows x64 EXE](https://github.com/chad78/SteamCleaner/releases/download/1.0.2/games-rustodian.exe) · [Linux x64 executable](https://github.com/chad78/SteamCleaner/releases/download/1.0.2/games-rustodian)
 
-**Command-line scanner only** · [Windows x64 EXE](https://github.com/chad78/SteamCleaner/releases/download/1.0.1/rustodian-scan.exe) · [Linux x64 executable](https://github.com/chad78/SteamCleaner/releases/download/1.0.1/rustodian-scan)
+**Command-line scanner only** · [Windows x64 EXE](https://github.com/chad78/SteamCleaner/releases/download/1.0.2/rustodian-scan.exe) · [Linux x64 executable](https://github.com/chad78/SteamCleaner/releases/download/1.0.2/rustodian-scan)
 
-**[Version 1.0.1](https://github.com/chad78/SteamCleaner/releases/tag/1.0.1)** · [User guide](GUIDE.md) · [SHA-256 checksums](https://github.com/chad78/SteamCleaner/releases/download/1.0.1/SHA256SUMS.txt) · [All releases](https://github.com/chad78/SteamCleaner/releases)
+**[Version 1.0.2](https://github.com/chad78/SteamCleaner/releases/tag/1.0.2)** · [User guide](GUIDE.md) · [SHA-256 checksums](https://github.com/chad78/SteamCleaner/releases/download/1.0.2/SHA256SUMS.txt) · [All releases](https://github.com/chad78/SteamCleaner/releases)
 
 Games Rustodian is a free, open-source **Rust** app for Windows and Linux. Find duplicate game installs across drives and launchers, see where your disk space went, and review old installers, temporary files and caches. Scans run locally. You choose what to keep.
 
-**New in 1.0.1** — [Batch cleanup](GUIDE.md#batch-duplicate-cleanup) lets you apply saved rules, compare both paths and review proposed removals together. Only matches with the same launcher ID start selected. Confirming moves entire selected game folders to the system trash, including any saves and mods inside them.
+[Batch cleanup](GUIDE.md#batch-duplicate-cleanup) lets you apply saved rules, compare both paths and review proposed removals together. Only matches with the same launcher ID start selected. Confirming moves entire selected game folders to the system trash, including any saves and mods inside them.
 
 ## Get started
 
 | Download | Run the desktop app |
 | --- | --- |
-| [Windows x64 ZIP](https://github.com/chad78/SteamCleaner/releases/download/1.0.1/Games-Rustodian-1.0.1-Windows-x64.zip) | Extract the ZIP and open `games-rustodian.exe`. The executable is unsigned, so Windows may show an unknown publisher warning. |
-| [Linux x64 tar.gz](https://github.com/chad78/SteamCleaner/releases/download/1.0.1/Games-Rustodian-1.0.1-Linux-x64.tar.gz) | Requires glibc 2.39 or newer (for example, Ubuntu 24.04 or Debian 13). Extract the archive, open the `GamesRustodian` directory and run `./games-rustodian`. See [Linux requirements](GUIDE.md#build-and-test). |
+| [Windows x64 ZIP](https://github.com/chad78/SteamCleaner/releases/download/1.0.2/Games-Rustodian-1.0.2-Windows-x64.zip) | Extract the ZIP and open `games-rustodian.exe`. The executable is unsigned, so Windows may show an unknown publisher warning. |
+| [Linux x64 tar.gz](https://github.com/chad78/SteamCleaner/releases/download/1.0.2/Games-Rustodian-1.0.2-Linux-x64.tar.gz) | Requires glibc 2.39 or newer (for example, Ubuntu 24.04 or Debian 13). Extract the archive, open the `GamesRustodian` directory and run `./games-rustodian`. See [Linux requirements](GUIDE.md#build-and-test). |
 
 For a standalone Linux download, run `chmod +x games-rustodian` or `chmod +x rustodian-scan` before launching it.
 
