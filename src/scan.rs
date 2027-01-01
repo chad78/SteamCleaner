@@ -73,6 +73,8 @@ impl Installer {
         &self,
         move_file: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<(), String> {
+        // Revalidate the scanned file before handing its path to the trash backend.
+        // A missing file, changed snapshot or unsafe ancestor requires a new scan.
         let meta = checked_metadata(&self.path).map_err(|e| e.to_string())?;
         if !meta.is_file() || Snapshot::read(&meta).map_err(|e| e.to_string())? != self.snapshot {
             return Err("File changed since scan. Scan again.".into());
@@ -173,6 +175,8 @@ fn installer_dir(name: &str) -> bool {
     )
 }
 
+// An installer-directory match is not sufficient by itself: only known filenames
+// qualify. DirectX cabinet names also need a setup executable in that directory.
 fn classify(name: &str, dx_bundle: bool) -> Option<&'static str> {
     match name {
         "dxsetup.exe" | "dxwebsetup.exe" | "directx_jun2010_redist.exe" => Some("DirectX"),
@@ -266,6 +270,8 @@ pub fn inspect(manual: &[PathBuf], automatic: bool, control: &Control) -> Report
             if !control.visit(&dir) {
                 return report;
             }
+            // The same directory can be reached through overlapping roots with
+            // different installer context. Include that context in the visited key.
             if protected(&dir) || !visited.insert((path_key(&dir), bundle)) {
                 continue;
             }

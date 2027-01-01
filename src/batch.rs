@@ -109,6 +109,8 @@ impl Removal {
         active: &[PathBuf],
         trash: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<(), String> {
+        // Validate both the removal and the promised retained copy immediately
+        // before recycling; the preview must not outlive either directory stamp.
         if Stamp::read(&self.path)? != self.removed || Stamp::read(&self.keep)? != self.retained {
             return Err("An installation changed or disconnected. Generate a new preview.".into());
         }
@@ -160,6 +162,8 @@ fn narrow(mut games: Vec<&Game>, rule: Rule) -> Vec<&Game> {
         games.truncate(1);
         return games;
     }
+    // A rule is usable only when every remaining candidate has a comparable
+    // value. Otherwise keep the candidates for the configured tie breaker.
     let values: Option<Vec<_>> = games.iter().map(|g| score(rule, g, &games)).collect();
     if let Some(values) = values
         && let Some(best) = values.iter().max()
@@ -240,6 +244,8 @@ pub fn plan(
             }
             let retained = candidates[0];
             let keeper = Stamp::scanned(retained)?;
+            // Build this group's plan locally. If any candidate is unsafe, an
+            // error discards the whole group rather than a partial removal plan.
             let mut removals = vec![];
             for game in live {
                 if game.path == retained.path || keep.contains(&key(game)) {

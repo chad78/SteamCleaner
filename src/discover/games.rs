@@ -584,6 +584,8 @@ pub(crate) fn group(games: Vec<Game>) -> (Vec<GameGroup>, Vec<Game>) {
         }
     }
     for ((source, id), mut copies) in by_id {
+        // Prefer a launcher-supplied title over a folder-derived title when
+        // assigning the group to a cross-store edition key.
         copies.sort_by_key(|game| game.folder_title);
         let mut key = edition_key(&copies[0].title);
         if key.is_empty() {
@@ -614,6 +616,8 @@ pub(crate) fn group(games: Vec<Game>) -> (Vec<GameGroup>, Vec<Game>) {
         let editions = installs
             .iter()
             .any(|game| title_key(&game.title) != first_title && edition_key(&game.title) == key);
+        // A normalized title is review evidence, not proof of interchangeable
+        // installations. Related editions take precedence even for a shared ID.
         let reason = if editions {
             "Related editions"
         } else if same_id {
